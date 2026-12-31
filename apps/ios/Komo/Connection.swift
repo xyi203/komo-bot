@@ -1,5 +1,6 @@
 import Combine
 import UIKit
+import WebKit
 
 /// 从打开 App 到看见网页的整个过程：联网、登录、找到电脑、开代理。
 @MainActor
@@ -20,20 +21,29 @@ final class Connection: ObservableObject {
 
     private var work: Task<Void, Never>?
     private static let savedKey = "komo.url"
+    private static let pageKey = "komo.page"
 
     private var saved: URL? {
         get { UserDefaults.standard.url(forKey: Self.savedKey) }
-        set { UserDefaults.standard.set(newValue, forKey: Self.savedKey) }
+        set {
+            guard newValue != saved else { return }
+            UserDefaults.standard.set(newValue, forKey: Self.savedKey)
+            UserDefaults.standard.removeObject(forKey: Self.pageKey)
+        }
     }
+
+    /// 上次存下的首页。有它就先开网页，连上网之前的请求在代理那边等着。
+    var page: String? { UserDefaults.standard.string(forKey: Self.pageKey) }
 
     func start(choosing: Bool = false) {
         run { connection in
             connection.phase = .connecting
             try await Tailnet.start(Self.config())
-            try await connection.waitUntilReady()
             if let url = connection.saved, !choosing {
-                try await connection.browse(url)
+                if connection.page != nil { try await connection.browse(url) }
+                try await connection.keep(url)
             } else {
+                try await connection.waitUntilReady()
                 try await connection.search(openOnlyOne: !choosing)
             }
         }
@@ -46,6 +56,7 @@ final class Connection: ObservableObject {
         run { connection in
             try await connection.browse(computer.url)
             connection.saved = computer.url
+            try await connection.savePage(of: computer.url)
         }
     }
 
@@ -53,6 +64,8 @@ final class Connection: ObservableObject {
         run { connection in
             connection.phase = .connecting
             connection.saved = nil
+            // 网页在这台手机上存了对话。
+            await WKWebsiteDataStore.default().removeData(ofTypes: [WKWebsiteDataTypeIndexedDBDatabases], modifiedSince: .distantPast)
             try await Tailnet.logout()
             connection.start()
         }
@@ -62,6 +75,7 @@ final class Connection: ObservableObject {
     func pageFailed(_ message: String) {
         guard case .browsing = phase else { return }
         run { connection in
+            connection.phase = .connecting
             if try await connection.waitUntilReady() {
                 connection.start()
             } else {
@@ -76,6 +90,7 @@ final class Connection: ObservableObject {
         run { connection in
             try? await Tailnet.resume()
             try await connection.browse(url)
+            try await connection.keep(url)
         }
     }
 
@@ -98,6 +113,19 @@ final class Connection: ObservableObject {
         if phase != next { phase = next }
     }
 
+    /// 等连上，中途要登录就换成登录页；连上后把首页存一份新的。
+    private func keep(_ url: URL) async throws {
+        try await waitUntilReady()
+        try await browse(url)
+        try await savePage(of: url)
+    }
+
+    private func savePage(of url: URL) async throws {
+        guard let html = try? await Tailnet.page(of: url) else { return }
+        try Task.checkCancellation()
+        UserDefaults.standard.set(html, forKey: Self.pageKey)
+    }
+
     private func search(openOnlyOne: Bool) async throws {
         phase = .searching
         // 刚联网时别的设备可能还没显示在线；电脑刚打开开关时证书也要等一会儿。
@@ -108,6 +136,7 @@ final class Connection: ObservableObject {
             if found.count == 1, openOnlyOne {
                 try await browse(found[0].url)
                 saved = found[0].url
+                try await savePage(of: found[0].url)
                 return
             }
             if !found.isEmpty {
@@ -118,24 +147,22 @@ final class Connection: ObservableObject {
         phase = .choosing([])
     }
 
-    /// 返回中途有没有停下来让人处理（登录、批准）。
+    /// 返回是不是等过；一问就连着的是 false。
     @discardableResult
     private func waitUntilReady() async throws -> Bool {
-        var asked = false
+        var held = false
         var waited = 0
         while true {
             let status = try await Tailnet.status()
             try Task.checkCancellation()
             switch status.state {
             case .ready:
-                return asked
+                return held
             case .starting:
                 break
             case .needsApproval:
-                asked = true
                 if phase != .needsApproval { phase = .needsApproval }
             case .signedOut:
-                asked = true
                 let url = status.auth_url.flatMap(URL.init(string:))
                 if phase != .signedOut(url) { phase = .signedOut(url) }
                 Self.reportForTesting(url)
@@ -145,6 +172,7 @@ final class Connection: ObservableObject {
                     if waited % 10 == 5 { try await Tailnet.login() }
                 }
             }
+            held = true
             try await Task.sleep(for: .milliseconds(500))
         }
     }

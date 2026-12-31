@@ -38,6 +38,12 @@ import (
 // 找 Komo 时每台设备最多等这么久；离线或没开 443 的设备靠它收场。
 const probeTimeout = 6 * time.Second
 
+// App 先开网页、后连上网：连上之前来的请求最多等这么久，不马上说连不上。
+const dialTimeout = 30 * time.Second
+
+// Komo 的首页是一个几 KB 的壳，大得多的不是它。
+const maxPage = 1 << 20
+
 // Config 是启动设备要的东西。ControlURL、CAFile 只给测试用。
 type Config struct {
 	Dir        string `json:"dir"`
@@ -259,7 +265,58 @@ func (n *Node) dialTarget(ctx context.Context, network, addr string) (net.Conn, 
 	if target == "" || subtle.ConstantTimeCompare([]byte(strings.ToLower(addr)), []byte(target)) != 1 {
 		return nil, fmt.Errorf("代理只连 Komo，不连 %s", addr)
 	}
+	// SOCKS5 那边给的 ctx 只有 5 秒，不够等到连上网。
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dialTimeout)
+	defer cancel()
+	if err := n.awaitStarted(ctx); err != nil {
+		return nil, err
+	}
 	return n.srv.Dial(ctx, network, addr)
+}
+
+// awaitStarted 等过刚启动的那一小段：那时 tsnet 的 Dial 会直接报错，之后的“正在连”它自己会等。
+func (n *Node) awaitStarted(ctx context.Context) error {
+	for {
+		st, err := n.lc.StatusWithoutPeers(ctx)
+		if err != nil {
+			return err
+		}
+		if st.BackendState != ipn.NoState.String() {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// Page 取 Komo 的首页，App 存着，下次打开不用等连上网就能显示。
+func (n *Node) Page(ctx context.Context, raw string) (string, error) {
+	client := n.httpClient()
+	defer client.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Accept", "text/html")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") {
+		return "", fmt.Errorf("首页不对：%s", resp.Status)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPage+1))
+	if err != nil {
+		return "", err
+	}
+	if len(body) > maxPage {
+		return "", errors.New("首页太大")
+	}
+	return string(body), nil
 }
 
 // ProxyInfo 是网页视图要用的本机代理。

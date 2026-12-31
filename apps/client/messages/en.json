@@ -137,7 +137,7 @@
   "config_stale": "The config file changed but has not been loaded",
   "conn_down": "Can't reach Komo",
   "conn_notice_down": "Can't reach Komo. Retrying…",
-  "conn_retrying": "Connection lost, reconnecting",
+  "conn_retrying": "Reconnecting…",
   "controls_save": "Save",
   "controls_saving": "Saving",
   "copy": "Copy",

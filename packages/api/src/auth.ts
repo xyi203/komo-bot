@@ -44,6 +44,11 @@ export function useAuthMe() {
   return useQuery({ queryKey: keys.authMe, queryFn: fetchAuthMe, retry: false, staleTime: Infinity });
 }
 
+/** 启动时马上取，不等界面挂上：这台设备上存着的登录状态先放进缓存的话，界面就不会再去取，失效了也不知道。 */
+export function prefetchAuthMe(queryClient: QueryClient) {
+  void queryClient.prefetchQuery({ queryKey: keys.authMe, queryFn: fetchAuthMe });
+}
+
 /** 设置「关于」里的设备清单：每次打开都重取。 */
 export function useAuthSessions() {
   return useQuery({ queryKey: keys.authSessions, queryFn: fetchAuthSessions, retry: false, staleTime: 0 });

@@ -27,7 +27,7 @@ final class RootController: UIViewController {
 
     private func show(_ phase: Connection.Phase) {
         if case let .browsing(url, proxy) = phase {
-            let web = WebController(url: url, proxy: proxy)
+            let web = WebController(url: url, proxy: proxy, page: connection.page)
             web.onFailure = { [weak connection] in connection?.pageFailed($0) }
             replace(with: web)
         } else if !(current is UIHostingController<ConnectView>) {

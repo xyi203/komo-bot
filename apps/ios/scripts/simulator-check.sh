@@ -66,4 +66,6 @@ for report in "$out"/report-first.json "$out"/report-resumed.json "$out"/report.
   jq -e '.host == "mac-komo.komo-test.ts.net" and .origin == "https://mac-komo.komo-test.ts.net"
     and .page.secure and .page.events >= 3 and .page.stored' "$report" >/dev/null
 done
+# 重开用的是存下的首页，没有等连上网再去取。
+jq -e '.page.from == "saved"' "$out/report.json" >/dev/null || { echo "重开后没有用存下的首页" >&2; exit 1; }
 echo "都通过了"

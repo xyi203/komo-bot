@@ -87,7 +87,7 @@ class MainActivity : Activity() {
             root.removeAllViews()
             connect = null
             pageOpened = SystemClock.elapsedRealtime()
-            web = WebPage(this, phase, connection::pageFailed, ::pageGone, ::matchBars, ::pickFiles).also { root.addView(it, MATCH_PARENT, MATCH_PARENT) }
+            web = WebPage(this, phase, connection.page, connection::pageFailed, ::pageGone, ::matchBars, ::pickFiles).also { root.addView(it, MATCH_PARENT, MATCH_PARENT) }
         } else {
             if (connect == null) {
                 web?.destroy()

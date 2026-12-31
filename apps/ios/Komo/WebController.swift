@@ -8,10 +8,12 @@ final class WebController: UIViewController, WKNavigationDelegate, WKUIDelegate 
 
     private let url: URL
     private let web: WKWebView
+    private let page: String?
     private var watching: NSKeyValueObservation?
 
-    init(url: URL, proxy: Tailnet.Proxy) {
+    init(url: URL, proxy: Tailnet.Proxy, page: String?) {
         self.url = url
+        self.page = page
         var route = ProxyConfiguration(socksv5Proxy: .hostPort(host: .init(proxy.host), port: .init(rawValue: proxy.port)!))
         route.applyCredential(username: proxy.username, password: proxy.password)
         route.matchDomains = [url.host() ?? ""]
@@ -50,7 +52,13 @@ final class WebController: UIViewController, WKNavigationDelegate, WKUIDelegate 
         watching = web.observe(\.themeColor) { [weak self] _, _ in
             DispatchQueue.main.async { self?.setNeedsStatusBarAppearanceUpdate() }
         }
-        web.load(URLRequest(url: url))
+        let request = URLRequest(url: url)
+        // 用存着的首页打开，地址和权限都与真的一样；网页自己刷新时照常去取新的。
+        if let page, let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/html; charset=utf-8", "Referrer-Policy": "no-referrer"]) {
+            web.loadSimulatedRequest(request, response: response, responseData: Data(page.utf8))
+        } else {
+            web.load(request)
+        }
     }
 
     /// 网页切换浅色时会改 `theme-color`；它默认是深色。

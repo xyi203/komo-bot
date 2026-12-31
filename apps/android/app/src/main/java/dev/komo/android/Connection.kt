@@ -6,6 +6,7 @@ import android.net.LinkProperties
 import android.net.Network
 import android.os.Handler
 import android.os.Looper
+import android.webkit.WebStorage
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -39,7 +40,12 @@ class Connection(private val context: Context) {
 
     private var saved: String?
         get() = settings.getString("url", null)
-        set(value) = settings.edit().putString("url", value).apply()
+        set(value) {
+            if (value != saved) settings.edit().putString("url", value).remove("page").apply()
+        }
+
+    /** 上次存下的首页。有它就先开网页，连上网之前的请求在代理那边等着。 */
+    val page: String? get() = settings.getString("page", null)
 
     /** 第一次打开界面时连；已经在连或连上了就不动。 */
     fun startOnce() {
@@ -53,9 +59,14 @@ class Connection(private val context: Context) {
         run {
             show(Phase.Connecting)
             connect()
-            waitUntilReady()
             val url = saved
-            if (url != null && !choosing) browse(url) else search(openOnlyOne = !choosing)
+            if (url != null && !choosing) {
+                if (page != null) browse(url)
+                keep(url)
+            } else {
+                waitUntilReady()
+                search(openOnlyOne = !choosing)
+            }
         }
     }
 
@@ -65,11 +76,14 @@ class Connection(private val context: Context) {
     fun open(computer: Tailnet.Computer) = run {
         browse(computer.url)
         saved = computer.url
+        savePage(computer.url)
     }
 
     fun signOut() = run {
         show(Phase.Connecting)
         saved = null
+        // 网页在这台手机上存了对话。
+        main.post { WebStorage.getInstance().deleteAllData() }
         Tailnet.logout()
         check()
         main.post { start() }
@@ -79,6 +93,7 @@ class Connection(private val context: Context) {
     fun pageFailed(message: String) {
         if (phase !is Phase.Browsing) return
         run {
+            show(Phase.Connecting)
             if (waitUntilReady()) main.post { start() } else show(Phase.Failed(message))
         }
     }
@@ -89,6 +104,7 @@ class Connection(private val context: Context) {
         run {
             runCatching { Tailnet.resume() }
             browse(browsing.url)
+            keep(browsing.url)
         }
     }
 
@@ -133,6 +149,19 @@ class Connection(private val context: Context) {
 
         fun browse(url: String) = show(Phase.Browsing(url, Tailnet.proxy(url)))
 
+        /** 等连上，中途要登录就换成登录页；连上后把首页存一份新的。 */
+        fun keep(url: String) {
+            waitUntilReady()
+            browse(url)
+            savePage(url)
+        }
+
+        fun savePage(url: String) {
+            val html = runCatching { Tailnet.page(url) }.getOrNull() ?: return
+            check()
+            settings.edit().putString("page", html).apply()
+        }
+
         fun search(openOnlyOne: Boolean) {
             show(Phase.Searching)
             // 刚联网时别的设备可能还没显示在线；电脑刚打开开关时证书也要等一会儿。
@@ -143,6 +172,7 @@ class Connection(private val context: Context) {
                 if (found.size == 1 && openOnlyOne) {
                     browse(found[0].url)
                     saved = found[0].url
+                    savePage(found[0].url)
                     return
                 }
                 if (found.isNotEmpty()) return show(Phase.Choosing(found))
@@ -150,9 +180,9 @@ class Connection(private val context: Context) {
             show(Phase.Choosing(emptyList()))
         }
 
-        /** 返回中途有没有停下来让人处理（登录、批准）。 */
+        /** 返回是不是等过；一问就连着的是 false。 */
         fun waitUntilReady(): Boolean {
-            var asked = false
+            var held = false
             var waited = 0
             var failures = 0
             while (true) {
@@ -164,20 +194,17 @@ class Connection(private val context: Context) {
                     Tailnet.Status(Tailnet.State.STARTING, null)
                 }
                 when (status.state) {
-                    Tailnet.State.READY -> return asked.also { check() }
+                    Tailnet.State.READY -> return held.also { check() }
                     Tailnet.State.STARTING -> {}
-                    Tailnet.State.NEEDS_APPROVAL -> {
-                        asked = true
-                        show(Phase.NeedsApproval)
-                    }
+                    Tailnet.State.NEEDS_APPROVAL -> show(Phase.NeedsApproval)
                     Tailnet.State.SIGNED_OUT -> {
-                        asked = true
                         show(Phase.SignedOut(status.authUrl))
                         if (BuildConfig.DEBUG) status.authUrl?.let { File(context.filesDir, "auth-url").writeText(it) }
                         // 第一次启动会自己要登录地址；登录到期的要我们开口。
                         if (status.authUrl == null && ++waited % 10 == 5) Tailnet.login()
                     }
                 }
+                held = true
                 sleep(500)
             }
         }

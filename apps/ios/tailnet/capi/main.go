@@ -115,6 +115,14 @@ func KomoTailnetProxy(target *C.char) *C.char {
 	})
 }
 
+// KomoTailnetPage 取 target 的首页 HTML。
+//
+//export KomoTailnetPage
+func KomoTailnetPage(target *C.char) *C.char {
+	url := C.GoString(target)
+	return call(10*time.Second, func(ctx context.Context, n *tailnet.Node) (any, error) { return n.Page(ctx, url) })
+}
+
 //export KomoTailnetResume
 func KomoTailnetResume() *C.char {
 	return call(5*time.Second, func(ctx context.Context, n *tailnet.Node) (any, error) { return true, n.Resume(ctx) })

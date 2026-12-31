@@ -7,14 +7,15 @@ import { keys } from "./keys";
 import { sharedRefresher } from "./refresher";
 import { globalScope, SIDE_ALL } from "./side-scope";
 import { notifyUnauthorized } from "./unauthorized";
+import { onWake } from "./wake";
 
 // 全局事件流（`GET /v1/events/stream`，docs/web.md）：跨会话的「什么变了」摘要帧。连着的时候各清单不再定时轮询，
 // 按帧失效重取；断开期间（以及老 Gateway 没有这条流时）退回原来的轮询。
 
 /** `event:` 行的名字，就是 `GlobalChange` 的 `kind`。 */
 const KINDS = ["run", "talk", "workers", "jobs", "automations", "items", "resync"] as const;
-const RETRY_MIN_MS = 1000;
-const RETRY_MAX_MS = 15000;
+const RETRY_MIN_MS = 500;
+const RETRY_MAX_MS = 4000;
 
 let live = false;
 const listeners = new Set<() => void>();
@@ -88,8 +89,8 @@ export function startGlobalStream(queryClient: QueryClient): () => void {
   let stopped = false;
   let everOpened = false;
 
-  const retry = (wait: number) => {
-    if (!stopped) timer = setTimeout(open, wait);
+  const retry = (es: EventSource, wait: number) => {
+    if (!stopped && source === es) timer = setTimeout(open, wait);
   };
 
   const open = () => {
@@ -127,22 +128,30 @@ export function startGlobalStream(queryClient: QueryClient): () => void {
       // 同会话流：先问还登着没有（EventSource 看不到 401）；从没连上过的再探一下是不是老 Gateway
       void fetchAuthMe().then(
         async (me) => {
-          if (stopped) return;
+          if (stopped || source !== es) return;
           if (!me.authenticated) {
             notifyUnauthorized();
             return;
           }
           if (!everOpened && !(await supported())) return; // 老 Gateway：一直轮询
-          retry(wait);
+          retry(es, wait);
         },
-        () => retry(wait),
+        () => retry(es, wait),
       );
     };
   };
 
   open();
+  const sleep = onWake((doubtful) => {
+    if (!doubtful && source?.readyState !== EventSource.CLOSED) return;
+    clearTimeout(timer);
+    source?.close();
+    delay = RETRY_MIN_MS;
+    open();
+  });
   running = () => {
     stopped = true;
+    sleep();
     running = undefined;
     if (timer) clearTimeout(timer);
     source?.close();

@@ -23,6 +23,8 @@ import {
   fetchEvent,
 } from "./actions";
 import { get } from "./http";
+import { keepEvents, readKeptEvents } from "./device-store";
+import { mergeTail, type SessionEventsData } from "./event-window";
 import { keys } from "./keys";
 import type { NestedCallView } from "@komo/protocol";
 import { globalLive } from "./global-stream";
@@ -46,15 +48,19 @@ export const fetchSessionPage = (all = false, cursor?: string, limit = SESSION_P
 /** 会话列表缓存的形状（按页）。 */
 export type SessionPages = InfiniteData<SessionListResponse, string | undefined>;
 
+/** 取不到时隔这么久再试。 */
+const RETRY_MS = 3000;
+
 export function useHealth() {
-  // 连不上时 5 秒探一次：连接提示（设置图标上的点、对话页输入框上的一行字）要在 Gateway 回来后自己消失
+  // 连不上时 3 秒探一次：连接提示（设置图标上的点、对话页输入框上的一行字）要在 Gateway 回来后自己消失
   return useQuery({
     queryKey: keys.health,
     queryFn: fetchHealth,
     retry: false,
     // 好几处同时订阅（协议提示、图标栏、输入框），不设的话每挂一处就重取一次
     staleTime: 30_000,
-    refetchInterval: (query) => (query.state.status === "error" ? 5000 : false),
+    refetchInterval: (query) => (query.state.status === "error" ? RETRY_MS : false),
+    refetchOnWindowFocus: (query) => query.state.status === "error" && "always",
   });
 }
 
@@ -164,16 +170,11 @@ async function mergeRunChanges(queryClient: QueryClient, session: string, run: s
 
 export type EventsStatus = "loading" | "ready" | "error";
 
-/** 正文缓存：取到的那一截事件；`older` 是前面还有没取的，`olderCost` 是没取的那部分的已花（美元）。 */
-interface SessionEventsData {
-  events: WireEvent[];
-  next: number;
-  older: boolean;
-  olderCost?: number;
-}
+/** 正文停下来多久后存一份到这台设备上。 */
+const KEEP_AFTER_MS = 3000;
 
 /**
- * 一个会话的正文：先取尾部一页（`GET /v1/sessions/{id}/events?last=`，最近二十来轮），再从 `next` 接 SSE 直播；
+ * 一个会话的正文：这台设备上存着上次那份就先显示它；同时取尾部一页（`GET /v1/sessions/{id}/events?last=`），再从 `next` 接 SSE 直播；
  * 更早的由 `loadOlder` 按 `before` 往前一页页补（对话页往上滚到顶时调）。到达的事件按 seq 去重后写进同一份
  * Query 缓存，界面从事件 fold 出正文（刷新即重建）。
  */
@@ -183,8 +184,15 @@ export function useSessionEvents(session: string) {
   const query = useQuery({
     queryKey: key,
     queryFn: async ({ signal }): Promise<SessionEventsData> => {
-      const tail = await fetchEventTail(session, undefined, signal);
-      if (tail.older !== undefined) return { events: tail.events, next: tail.next, older: tail.older, olderCost: tail.older_cost_usd };
+      const fetched = fetchEventTail(session, undefined, signal);
+      const held = () => queryClient.getQueryData<SessionEventsData>(key);
+      if (!held()) {
+        const reading = readKeptEvents(session);
+        const kept = await Promise.race([reading, fetched.then(() => undefined, () => reading)]);
+        if (kept && !signal.aborted) queryClient.setQueryData(key, kept);
+      }
+      const tail = await fetched;
+      if (tail.older !== undefined) return mergeTail(held(), { events: tail.events, next: tail.next, older: tail.older, olderCost: tail.older_cost_usd });
       // 老 Gateway 不认 `last`：回的是从头的第一页，照旧往后翻完
       const events: WireEvent[] = [...tail.events];
       let { next: from, more } = tail;
@@ -200,12 +208,16 @@ export function useSessionEvents(session: string) {
     gcTime: 0,
     staleTime: Infinity,
     retry: false,
+    // 显示着存下的那份、新的没取到：不报错，接着试
+    refetchInterval: (query) => (query.state.status === "error" && query.state.data ? RETRY_MS : false),
   });
 
   const [delta, setDelta] = useState<Delta | null>(null);
   const [nestedCalls, setNestedCalls] = useState<Record<string, NestedCallView[]>>({});
+  const leaving = useRef<() => void>(undefined);
   const [stream, setStream] = useState<StreamState>("connecting");
-  const ready = query.isSuccess;
+  // 存下的那份不接事件流：离上次可能隔了很多，先取回最新的一截再接
+  const ready = query.isSuccess && !query.isFetching;
 
   useEffect(() => {
     if (!ready) return;
@@ -282,6 +294,27 @@ export function useSessionEvents(session: string) {
     };
   }, [session, ready, queryClient]);
 
+  // 新内容停下来就存一份；退到后台、离开这段对话时马上存
+  const data = query.data;
+  useEffect(() => {
+    if (!ready || !data) return;
+    let kept = false;
+    const keep = () => {
+      if (kept) return;
+      kept = true;
+      void keepEvents(session, data);
+    };
+    const timer = setTimeout(keep, KEEP_AFTER_MS);
+    const onHidden = () => document.visibilityState === "hidden" && keep();
+    document.addEventListener("visibilitychange", onHidden);
+    leaving.current = keep;
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onHidden);
+    };
+  }, [session, ready, data]);
+  useEffect(() => () => leaving.current?.(), [session]);
+
   // 换会话时上一个会话的打字机残留清掉
   const current = useRef(session);
   useEffect(() => {
@@ -321,7 +354,7 @@ export function useSessionEvents(session: string) {
     [session, queryClient],
   );
 
-  const status: EventsStatus = query.isError ? "error" : query.isSuccess ? "ready" : "loading";
+  const status: EventsStatus = query.data ? "ready" : query.isError ? "error" : "loading";
   return {
     events: query.data?.events,
     /** 前面还有更早的没取。 */
@@ -335,7 +368,8 @@ export function useSessionEvents(session: string) {
     error: query.error,
     delta,
     nestedCalls,
-    stream,
+    /** 显示着存下的那份、新的还没取到，和断线重连一样算。 */
+    stream: query.data && !ready ? ("reconnecting" as const) : stream,
     reload: () => void query.refetch(),
   };
 }

@@ -1,6 +1,7 @@
 import type { SseFrame } from "@komo/protocol";
 import { fetchAuthMe } from "./auth";
 import { notifyUnauthorized } from "./unauthorized";
+import { onWake } from "./wake";
 
 export type StreamState = "connecting" | "open" | "reconnecting";
 
@@ -13,8 +14,8 @@ export interface SubscribeOptions {
 
 /** `event:` 行的名字，就是 `SseEvent` 的 serde 标签（心跳是注释行，不会到这里）。 */
 const FRAME_EVENTS = ["event", "assistant_delta", "run_status", "nested_calls"] as const;
-const RETRY_MIN_MS = 1000;
-const RETRY_MAX_MS = 15000;
+const RETRY_MIN_MS = 500;
+const RETRY_MAX_MS = 4000;
 
 /**
  * 订阅一个会话的 SSE（`GET /v1/sessions/{id}/events`），返回取消函数。
@@ -22,7 +23,7 @@ const RETRY_MAX_MS = 15000;
  * 游标是**原始事件**的 seq（`event` 帧的 `id`）：断开后自己重连并带上 `?from=<游标>`，让 Gateway 补齐
  * 缺的事件（补读与直播按 seq 去重）。不用 `EventSource` 自带的重连——那一份只记最后一个 `id:`，而
  * `run_status` / `assistant_delta` 这类派生帧与源事件同号，拿它当游标可能跳过还没送到的源事件。
- * 所以 `error` 一来就关掉浏览器的自动重连，按退避时间自己重开。
+ * 所以 `error` 一来就关掉浏览器的自动重连，按退避时间自己重开；网络恢复、页面回到前台时不等退避，马上重开。
  */
 export function subscribeSession(session: string, options: SubscribeOptions): () => void {
   let cursor = options.from ?? 0;
@@ -64,7 +65,7 @@ export function subscribeSession(session: string, options: SubscribeOptions): ()
       // 通知应用回登录页；`/auth/me` 本身连不上（Gateway 在重启）按没失效处理，照常退避重连。
       void fetchAuthMe().then(
         (me) => {
-          if (stopped) return;
+          if (stopped || source !== es) return;
           if (!me.authenticated) {
             notifyUnauthorized();
             return;
@@ -72,15 +73,23 @@ export function subscribeSession(session: string, options: SubscribeOptions): ()
           timer = setTimeout(open, wait);
         },
         () => {
-          if (!stopped) timer = setTimeout(open, wait);
+          if (!stopped && source === es) timer = setTimeout(open, wait);
         },
       );
     };
   };
 
   open();
+  const sleep = onWake((doubtful) => {
+    if (!doubtful && source?.readyState !== EventSource.CLOSED) return;
+    clearTimeout(timer);
+    source?.close();
+    delay = RETRY_MIN_MS;
+    open();
+  });
   return () => {
     stopped = true;
+    sleep();
     if (timer) clearTimeout(timer);
     source?.close();
   };

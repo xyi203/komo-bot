@@ -26,11 +26,14 @@ import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import java.util.concurrent.atomic.AtomicReference
 
 /** 占满屏幕的 Komo 网页。只有去 Komo 那台电脑的流量走内置代理，网页里别的地址照常直连。 */
 class WebPage(
     private val activity: Activity,
     private val page: Connection.Phase.Browsing,
+    /** 存着的首页，没有就去取。 */
+    html: String?,
     private val onFailure: (String) -> Unit,
     /** 网页进程没了，这一页不能再用。 */
     private val onGone: () -> Unit,
@@ -42,6 +45,8 @@ class WebPage(
     /** 最下面是 Komo 本身，上面盖着它自己打开的新窗口。 */
     private val pages = mutableListOf<WebView>()
     private var closed = false
+    /** 只在刚打开时用一次：网页自己刷新是要新的。 */
+    private val saved = AtomicReference(html)
 
     init {
         val main = open()
@@ -122,6 +127,13 @@ class WebPage(
             // 只为打开外面的地址而开的新窗口，本身没有内容。
             if (view !== pages.first() && view.url.let { it == null || it == "about:blank" }) post { if (view in pages) close(view) }
             return true
+        }
+
+        /** 在网页的后台线程上调。 */
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+            if (!request.isForMainFrame || request.url != home) return null
+            val html = saved.getAndSet(null) ?: return null
+            return WebResourceResponse("text/html", "utf-8", 200, "OK", mapOf("Referrer-Policy" to "no-referrer"), html.byteInputStream())
         }
 
         /** 只把口令交给自己的代理，别的登录框一概取消。 */

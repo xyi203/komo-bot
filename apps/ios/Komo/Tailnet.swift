@@ -50,6 +50,11 @@ enum Tailnet {
         try await call { url.absoluteString.withCString { KomoTailnetProxy(UnsafeMutablePointer(mutating: $0)) } }
     }
 
+    /// Komo 的首页 HTML。
+    static func page(of url: URL) async throws -> String {
+        try await call { url.absoluteString.withCString { KomoTailnetPage(UnsafeMutablePointer(mutating: $0)) } }
+    }
+
     private struct Reply<Value: Decodable>: Decodable {
         var ok: Value?
         var error: String?

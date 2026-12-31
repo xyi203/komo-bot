@@ -42,6 +42,9 @@ object Tailnet {
         Proxy(getString("host"), getInt("port"), getString("username"), getString("password"))
     }
 
+    /** Komo 的首页 HTML。 */
+    fun page(url: String) = call(nativePage(url.toByteArray())) as String
+
     private fun call(reply: ByteArray): Any {
         val body = JSONObject(String(reply))
         if (body.has("error")) throw Failure(body.getString("error"))
@@ -54,6 +57,7 @@ object Tailnet {
     @JvmStatic private external fun nativeLogout(): ByteArray
     @JvmStatic private external fun nativeFind(): ByteArray
     @JvmStatic private external fun nativeProxy(target: ByteArray): ByteArray
+    @JvmStatic private external fun nativePage(target: ByteArray): ByteArray
     @JvmStatic private external fun nativeResume(): ByteArray
     @JvmStatic private external fun nativeNetworkChanged(name: ByteArray): ByteArray
 }

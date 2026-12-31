@@ -3,6 +3,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#1b1b1d">
 <title>Komo 自查页</title>
+<meta name="from" content="web">
 <style>
   body { margin: 0; min-height: 100dvh; box-sizing: border-box; padding: calc(env(safe-area-inset-top) + 16px) 20px env(safe-area-inset-bottom); background: #131314; color: #f4f3f0; font: 17px -apple-system; }
   /* 顶到屏幕边缘的圆角框：状态栏和底部那一条被系统盖了模糊的话，截图里这条线会断。 */
@@ -13,7 +14,7 @@
 <pre id="out"></pre>
 <script>
   localStorage.setItem("check", "1");
-  const report = { secure: isSecureContext, stored: localStorage.getItem("check") === "1", events: 0, outside: null, standalone: innerHeight + "/" + screen.height };
+  const report = { secure: isSecureContext, stored: localStorage.getItem("check") === "1", events: 0, outside: null, from: document.querySelector("meta[name=from]").content, standalone: innerHeight + "/" + screen.height };
   // 每次报告只数上次之后收到的事件：从后台回来后事件流没接上，数就是 0，不报。
   let events = 0;
   new EventSource("/events").onmessage = () => events++;

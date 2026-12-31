@@ -33,5 +33,6 @@ EXPORT(nativeLogin)(JNIEnv *env, jclass self) { return reply(env, KomoTailnetLog
 EXPORT(nativeLogout)(JNIEnv *env, jclass self) { return reply(env, KomoTailnetLogout()); }
 EXPORT(nativeFind)(JNIEnv *env, jclass self) { return reply(env, KomoTailnetFind()); }
 EXPORT(nativeProxy)(JNIEnv *env, jclass self, jbyteArray target) { return with_text(env, target, KomoTailnetProxy); }
+EXPORT(nativePage)(JNIEnv *env, jclass self, jbyteArray target) { return with_text(env, target, KomoTailnetPage); }
 EXPORT(nativeResume)(JNIEnv *env, jclass self) { return reply(env, KomoTailnetResume()); }
 EXPORT(nativeNetworkChanged)(JNIEnv *env, jclass self, jbyteArray name) { return with_text(env, name, KomoTailnetNetworkChanged); }

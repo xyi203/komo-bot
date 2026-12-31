@@ -25,11 +25,12 @@ export const fetchInterventions = () => get<InterventionListResponse>("/v1/inter
 // 老 Gateway（不认 `last`）的退路：从头往后翻完，页取大，每多一页就多一个串行往返（经 Tunnel 一次约 0.5 s）。
 export const fetchEventPage = (session: string, from: number, signal?: AbortSignal) =>
   get<EventPage>(`/v1/sessions/${enc(session)}/events`, { from, limit: 10_000, lean: true }, signal);
-/** 尾部一页约多少条事件（Gateway 往前补到每轮的开头，实际会多一些）：长主对话约二十轮。 */
-export const EVENT_TAIL = 300;
+/** 打开对话先取尾部约这么多条事件（Gateway 往前补到每轮的开头，实际会多一些），往上滚时每页取多一些。 */
+export const EVENT_TAIL = 100;
+const EVENT_OLDER = 300;
 /** 正文的尾部一页（`?last=`）：最新的若干条，一轮不切开；给了 `before` 就是它之前的。回的页带 `older`。 */
 export const fetchEventTail = (session: string, before?: number, signal?: AbortSignal) =>
-  get<EventPage>(`/v1/sessions/${enc(session)}/events`, { last: EVENT_TAIL, before, lean: true }, signal);
+  get<EventPage>(`/v1/sessions/${enc(session)}/events`, { last: before === undefined ? EVENT_TAIL : EVENT_OLDER, before, lean: true }, signal);
 /** 一条完整事件（不瘦身）：lean 页里截短、去掉的正文（`data.lean_cut`）展开时按需取。`event` 是 `evt-<seq>` 或 seq。 */
 export const fetchEvent = (session: string, event: string) =>
   get<EventPage["events"][number]>(`/v1/sessions/${enc(session)}/events/${enc(event)}`);

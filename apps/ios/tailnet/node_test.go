@@ -174,6 +174,22 @@ func (s *simnet) get(t testing.TB, info ProxyInfo, password, url string) (string
 	return string(body), err
 }
 
+func (s *simnet) getHTTP(t testing.TB, info ProxyInfo, password, target string) (string, error) {
+	t.Helper()
+	roots := x509.NewCertPool()
+	roots.AddCert(s.ca)
+	via := &url.URL{Scheme: "http", Host: fmt.Sprintf("%s:%d", info.Host, info.Port), User: url.UserPassword(info.Username, password)}
+	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(via), TLSClientConfig: &tls.Config{RootCAs: roots}}}
+	defer client.CloseIdleConnections()
+	resp, err := client.Get(target)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	return string(body), err
+}
+
 func TestSignInFindAndBrowse(t *testing.T) {
 	net := newSimnet(t)
 	net.computer(t, "mac-komo", komoHandler("hello from komo"))
@@ -257,20 +273,7 @@ func TestHTTPProxy(t *testing.T) {
 	must(t, phone.SetTarget(target))
 	info, err := phone.Proxy()
 	must(t, err)
-	get := func(password, target string) (string, error) {
-		roots := x509.NewCertPool()
-		roots.AddCert(net.ca)
-		via := &url.URL{Scheme: "http", Host: fmt.Sprintf("%s:%d", info.Host, info.Port), User: url.UserPassword(info.Username, password)}
-		client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(via), TLSClientConfig: &tls.Config{RootCAs: roots}}}
-		defer client.CloseIdleConnections()
-		resp, err := client.Get(target)
-		if err != nil {
-			return "", err
-		}
-		defer resp.Body.Close()
-		body, err := io.ReadAll(resp.Body)
-		return string(body), err
-	}
+	get := func(password, target string) (string, error) { return net.getHTTP(t, info, password, target) }
 	waitFor(t, "经代理打开网页", func() bool { body, err := get(info.Password, target); return err == nil && body == "hello" })
 	if _, err := get("wrong", target); err == nil || !strings.Contains(err.Error(), "Proxy Authentication Required") {
 		t.Errorf("口令不对时得到 %v", err)
@@ -287,6 +290,52 @@ func TestHTTPProxy(t *testing.T) {
 	}
 	if body, err := get(info.Password, target); err != nil || body != "hello" {
 		t.Fatalf("重开后得到 %q、%v", body, err)
+	}
+}
+
+// App 重开时先开网页：还没连上网时经代理来的请求要等到连上，不能马上失败。
+func TestProxyWaitsForStartup(t *testing.T) {
+	for _, http := range []bool{false, true} {
+		t.Run(fmt.Sprintf("http=%v", http), func(t *testing.T) {
+			net := newSimnet(t)
+			net.computer(t, "mac-komo", komoHandler("hello"))
+			first := net.phoneWith(t, Config{HTTPProxy: http})
+			waitFor(t, "联网", func() bool { return status(t, first).State == "ready" })
+			dir := first.srv.Dir
+			first.Close()
+
+			again, err := Start(Config{Dir: dir, Hostname: "komo-phone", ControlURL: net.url, HTTPProxy: http})
+			must(t, err)
+			t.Cleanup(func() { again.Close() })
+			target := "https://mac-komo." + domain + "/"
+			must(t, again.SetTarget(target))
+			info, err := again.Proxy()
+			must(t, err)
+			if st := status(t, again); st.State == "ready" {
+				t.Fatal("一启动就连上了，这个测试测不到等待")
+			}
+			get := net.get
+			if http {
+				get = net.getHTTP
+			}
+			if body, err := get(t, info, info.Password, target); err != nil || body != "hello" {
+				t.Fatalf("没等到连上：%q、%v", body, err)
+			}
+		})
+	}
+}
+
+func TestPage(t *testing.T) {
+	net := newSimnet(t)
+	net.computer(t, "mac-komo", komoHandler("<!doctype html>hello"))
+	net.computer(t, "nas", http.NotFoundHandler())
+	phone := net.phone(t)
+	waitFor(t, "联网", func() bool { return status(t, phone).State == "ready" })
+	if body, err := phone.Page(context.Background(), "https://mac-komo."+domain+"/"); err != nil || body != "<!doctype html>hello" {
+		t.Fatalf("首页是 %q、%v", body, err)
+	}
+	if body, err := phone.Page(context.Background(), "https://nas."+domain+"/"); err == nil {
+		t.Fatalf("404 也当成了首页：%q", body)
 	}
 }
 
@@ -337,7 +386,17 @@ func TestHoldSimnet(t *testing.T) {
 	must(t, err)
 	net := newSimnet(t)
 	mux := http.NewServeMux()
-	mux.Handle("/", komoHandler(string(page)))
+	web := komoHandler(string(page))
+	mux.Handle("/", web)
+	// App 自己来取的那份做个记号，重开后网页说得出自己是不是存下的。
+	saved := komoHandler(strings.Replace(string(page), `name="from" content="web"`, `name="from" content="saved"`, 1))
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.UserAgent(), "Go-http-client") {
+			saved.ServeHTTP(w, r)
+			return
+		}
+		web.ServeHTTP(w, r)
+	})
 	mux.HandleFunc("GET /events", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		for i := 0; ; i++ {

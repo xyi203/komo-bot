@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { AuthGate } from "@/features/auth/auth-gate";
 import { ProtocolBanner } from "@/features/auth/protocol-banner";
 import { UpdateBanner } from "@/features/update/update-banner";
+import { STALE_SHELL_BOOT } from "@/lib/build-version";
 import { LocaleProvider } from "@/lib/i18n";
 import { THEME_BOOT, initTheme } from "@/lib/theme";
 import appCss from "@/styles.css?url";
@@ -45,7 +46,7 @@ function RootDocument({ children }: { children: ReactNode }) {
   return (
     <html suppressHydrationWarning>
       <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_BOOT }} />
+        <script dangerouslySetInnerHTML={{ __html: STALE_SHELL_BOOT + THEME_BOOT }} />
         <HeadContent />
       </head>
       <body>

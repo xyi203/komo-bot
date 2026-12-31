@@ -8,6 +8,7 @@ export * from "./automations";
 export { isBotNamed } from "./bot-name";
 export * from "./bots";
 export * from "./cards";
+export { keepOnDevice } from "./device-store";
 export { keys } from "./keys";
 export { uuid } from "./uuid";
 export * from "./vault";

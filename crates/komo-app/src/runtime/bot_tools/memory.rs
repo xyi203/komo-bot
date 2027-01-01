@@ -1,6 +1,6 @@
 //! `tools.memory`：查以前的事，改 bot 自己的文档，往它的资料库里放东西。
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use async_trait::async_trait;
 use komo_kernel::protocol::http::{
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Action, Call, Effect, text};
 use crate::error::{OperationError, OperationResult};
-use crate::library::Source;
+use crate::library::{Found, Source};
 use crate::memory::{docs, ops};
 
 #[derive(Serialize, Deserialize)]
@@ -91,14 +91,14 @@ impl Action for Memory {
         - write { topic, text }：整份写一份主题；topic 是 soul 时换掉你的身份说明 SOUL.md\n\
         - deliver { path | url, title?, id? }：把做好的一个文件或网页链接放进你的资料库，用户在那里看。只放用户要的成品，和用户说「存起来」的；\
           代码改动、日志、草稿不放，拿不准就不放。文件会复制一份；改过以后同一个 path 再放一次就是新的一版，换了 path 就带上原来的 id。网页要是一个不依赖旁边文件的 .html\n\
-        - library { query?, limit? }：列出或按标题、文件名、网址查你资料库里的东西，给出文件在哪，用 read 看";
+        - library { query?, limit? }：列出或按标题、文件名、网址、bot 名查资料库，给出文件在哪，用 read 看。你自己的在前，别的 bot 的写明来自谁，只能看、不能更新";
 
     fn parameters() -> serde_json::Value {
         serde_json::json!({
             "type": "object",
             "properties": {
                 "action": { "type": "string", "enum": ["recall", "search", "read", "edit", "write", "deliver", "library"] },
-                "query": { "type": "string", "description": "recall：一句话；search：关键词，空格分开的要同时出现；read 会话时从最近一处命中开始；library：标题、文件名或网址里的一段" },
+                "query": { "type": "string", "description": "recall：一句话；search：关键词，空格分开的要同时出现；read 会话时从最近一处命中开始；library：标题、文件名、网址或别的 bot 名里的一段" },
                 "limit": { "type": "integer", "minimum": 1, "description": "最多几条" },
                 "topic": { "type": "string", "description": "主题名，一个词；read 还认 archive，write 还认 soul" },
                 "text": { "type": "string", "description": "write 的整份正文" },
@@ -258,7 +258,7 @@ impl Action for Memory {
                     DeliveryOutcome::Unchanged => "资料库里已经是这一份，没有变化",
                 };
                 CommandReply {
-                    text: format!("{did}：{}", shelved(&item, None)),
+                    text: format!("{did}：{}", shelved(&item)),
                     handle: Some(item.id),
                 }
             }
@@ -266,17 +266,13 @@ impl Action for Memory {
                 let found = call
                     .app
                     .library()
-                    .own(&call.who.session, query.as_deref())
+                    .search(&call.who.session, query.as_deref())
                     .await?;
                 if found.is_empty() {
-                    return Ok(text("你的资料库里没有这样的东西"));
+                    return Ok(text("资料库里没有这样的东西"));
                 }
                 let most = limit.map_or(LISTED, |limit| limit as usize);
-                let mut lines: Vec<String> = found
-                    .iter()
-                    .take(most)
-                    .map(|(item, path)| shelved(item, path.as_deref()))
-                    .collect();
+                let mut lines: Vec<String> = found.iter().take(most).map(listed).collect();
                 if found.len() > most {
                     lines.push(format!("还有 {} 条没列", found.len() - most));
                 }
@@ -313,7 +309,21 @@ fn readable(path: &str, call: &Call) -> OperationResult<PathBuf> {
     Ok(path)
 }
 
-fn shelved(item: &LibraryItem, path: Option<&Path>) -> String {
+fn listed(Found { item, path, own }: &Found) -> String {
+    let mut out = shelved(item);
+    if !own {
+        match &item.bot_name {
+            Some(name) => out.push_str(&format!(" · 来自 {name}")),
+            None => out.push_str(" · 来自已删除的 bot"),
+        }
+    }
+    if let Some(path) = path {
+        out.push_str(&format!("\n  {}", path.display()));
+    }
+    out
+}
+
+fn shelved(item: &LibraryItem) -> String {
     let mut out = format!("{} · {}", item.id, item.title);
     if item.version > 1 {
         out.push_str(&format!(" · 第 {} 版", item.version));
@@ -322,11 +332,8 @@ fn shelved(item: &LibraryItem, path: Option<&Path>) -> String {
     if item.starred {
         out.push_str(" · 用户加了星标");
     }
-    if let Some(at) = path
-        .map(|path| path.display().to_string())
-        .or(item.url.clone())
-    {
-        out.push_str(&format!("\n  {at}"));
+    if let Some(url) = &item.url {
+        out.push_str(&format!(" · {url}"));
     }
     out
 }

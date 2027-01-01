@@ -9,6 +9,11 @@ export function formatDateTime(iso: string): string {
   return new Intl.DateTimeFormat(getLocale(), { dateStyle: "medium", timeStyle: "short" }).format(new Date(iso));
 }
 
+/** 一个月的名字：`2026年11月`。 */
+export function formatMonth(iso: string): string {
+  return new Intl.DateTimeFormat(getLocale(), { year: "numeric", month: "long" }).format(new Date(iso));
+}
+
 const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
   ["year", 365 * 24 * 3600],
   ["month", 30 * 24 * 3600],

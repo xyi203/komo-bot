@@ -395,7 +395,7 @@ async fn another_bot(gw: &Gw) -> (String, komo_kernel::types::ids::SessionId) {
 }
 
 #[tokio::test]
-async fn deliverables_stay_in_the_library_of_the_bot_that_made_them() {
+async fn bots_read_each_others_library_but_only_update_their_own() {
     let mut talk = Talk::start().await;
     let dir = std::fs::canonicalize(talk._home.path()).unwrap();
     let report = dir.join("report.md");
@@ -440,15 +440,46 @@ async fn deliverables_stay_in_the_library_of_the_bot_that_made_them() {
     let refused = talk.call("memory", deliver(&copy)).await;
     assert!(refused.contains("写代码的任务的副本"), "{refused}");
 
-    let (_, session) = another_bot(&talk.gw).await;
+    assert!(!all.contains("来自"), "{all}");
+    let (bot, session) = another_bot(&talk.gw).await;
     talk.session = session;
     let theirs = talk.call("memory", json!({ "action": "library" })).await;
-    assert!(theirs.contains("没有这样的东西"), "{theirs}");
+    let from = talk
+        .gw
+        .state()
+        .snapshot()
+        .agent
+        .default_profile()
+        .name
+        .clone();
+    assert!(
+        theirs.contains("七月周报") && theirs.contains(&format!("来自 {from}")),
+        "{theirs}"
+    );
+    let path = theirs.lines().find(|line| line.ends_with("report.md"));
+    let path = path.expect("给出文件在哪").trim();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "# 周报");
     let stolen = json!({ "action": "deliver", "path": report, "id": id });
     let refused = talk.call("memory", stolen).await;
     assert!(
         refused.contains(&id) && !refused.contains("已更新"),
         "{refused}"
+    );
+
+    let own = json!({ "action": "deliver", "url": "https://example.com/ledger" });
+    talk.call("memory", own).await;
+    let both = talk.call("memory", json!({ "action": "library" })).await;
+    assert!(both.find("ledger") < both.find("七月周报"), "{both}");
+
+    let snapshot = talk.gw.state().snapshot();
+    let file = crate::config::bot_toml_path(&dir, snapshot.agent.get(&bot).unwrap());
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("memory = \"private\"\n{text}")).unwrap();
+    crate::reload::reload(talk.gw.state()).await.unwrap();
+    let alone = talk.call("memory", json!({ "action": "library" })).await;
+    assert!(
+        alone.contains("ledger") && !alone.contains("七月周报"),
+        "{alone}"
     );
     talk.gw.stop().await;
 }

@@ -106,6 +106,12 @@ Komo 的主要入口，电脑和手机用同一个网页（`docs/clients.md`）�
 
 **首屏一次取回**（2027-01-01）：登录状态、bot 列表、要打开的那段对话的末尾合在 `GET /v1/first-screen[?bot=…|session=…]`（不挂登录层，没登录只回登录状态），由壳 `<head>` 里的一小段脚本发出，和网页的脚本一起下（`packages/api/src/first-screen.ts`）。Gateway 在重启（连不上、5xx）时隔几次再试，约 7 秒。旧 Gateway 没有这个接口、列表或对话没带回来时，照旧各自去取。默认 bot 的对话页编进入口包，不再跳过去才取。
 
+**服务端画首屏**（2027-01-01）：浏览器整页打开 `/` 或 `/bots/{id}`（`Sec-Fetch-Mode: navigate`）又登录着时，Gateway 直接回画好对话的整页，不用等脚本下完。Gateway 拉起一个 Bun 进程跑网页目录里的 `.server/render.js`（`crates/komo-gateway/src/render.rs`），首屏数据由 Gateway 取好，走标准输入交给它；它不监听端口、拿不到登录凭据。没装 Bun、400 ms 没画完、出错、网页没带 `.server/`，都照旧给静态的壳。只对设备上还没留着网页的那次打开有用，留着的由 service worker 直接给。
+
+- `.server/` 是 `pnpm build` 放进 `dist/client` 的（`scripts/pack-server.mjs`，顺手真画一页，画不出来构建就失败），跟网页一起安装、换代、回滚；点开头的路径不对外给。换了一代网页，Gateway 在下次打开时换一个进程。
+- 画它用的数据随页带上（`window.__komoBoot`）。网页接手的第一遍必须画出一样的：语言、是不是手机按请求头猜；存在浏览器里的偏好和草稿先当没有，接手完马上按真的重画（`src/lib/hydration.ts`）。**对话页渲染时不能直接读 `window` / `localStorage`**，走 `lib/storage.ts`、`lib/remembered.ts`；`useSyncExternalStore` 要给第三个参数。
+- 时间按服务器的时区写；浏览器在别的时区时，接手后 React 会整页重画成本地时间。
+
 **先显示存下的**（2026-12-31）：登录状态、bot 列表、最近 12 段对话的末尾（每段约 150 条事件）存在这台设备的 IndexedDB（库 `komo`，`packages/api/src/device-store.ts`）。打开时先画这份，同时照常取新的。取回的尾部和存下的搭得上就接在一起，中间缺了一段就只用刚取的（`event-window.ts`）；取回之前不接事件流，取不到每 3 秒再试。存的时候去掉画对话用不到的工具输出。只是显示用的副本：数据的形状变了（构建时按协议类型和存取代码算的哈希 `__KOMO_SHAPE__`）就不用旧的，只换一代网页照样用；`/auth/me` 说没登录、任何接口回 401、退出登录时整份清掉。所以登录刚失效时，会先看到旧对话，`/auth/me` 一回来才换成登录页。
 
 **全局事件流**（2026-12-15）：应用级只挂一条 `GET /v1/events/stream`（SSE，`packages/api/src/global-stream.ts`，`router.tsx` 里 `followGlobalStream` 跟着 `/auth/me` 缓存开关：登着才连，401 / 退出就断）。帧只说「什么变了」不带正文：`run`（会话、Run、状态）、`talk`（会话里多了一句不属于 Run 进展的话）、`workers` / `monitors` / `automations` / `items`（变了的 id），游标续不上（太旧、Gateway 重启过、连接落后）给一帧 `resync`。Gateway 端（`crates/komo-gateway/src/sse/global.rs`）：`run` / `talk` 在 `EventHub::publish_event` 当场推；清单类没有统一的事件，有人订阅时每秒比一次指纹（worker 与监听只比状态，定时与事项比整行），变了才推。游标是全局单调号（起点取启动毫秒 × 1000），内存留最近 1024 帧，断线带 `?from=` / `Last-Event-ID` 补发。网页按帧用 `globalScope`（`side-scope.ts`）精确失效，与当前会话流共用一个 400 ms 合并的 `sharedRefresher`（同一件事两边各来一次只取一遍）。**连着时** `/v1/bots`、bot activity、对话列表、会话列表、receipts、run-records、动态 / worker 详情、监听、定时、事项详情、介入的 `refetchInterval` 都返回 `false`（问 `globalLive()`）；断开时全部失效一遍，让轮询重新计时接手，连上时再全部失效一遍补齐断开期间的变化。重连退避与会话流相同（0.5 s 起翻倍到 4 s；网络恢复、页面回到前台时不等退避，在后台待过 30 秒的即使看着还连着也重开，`wake.ts`），重连前先问 `/auth/me`；从没连上过就探一次 `GET /v1/events/stream`（JSON），404 是老 Gateway，不再重连、一直轮询。

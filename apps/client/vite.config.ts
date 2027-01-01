@@ -64,6 +64,8 @@ export default defineConfig(({ command }) => ({
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
   },
+  // 画首屏的服务端包装到哪就在哪跑，旁边没有 node_modules：依赖全打进去（`ssr/render.js`）
+  environments: { ssr: { resolve: { noExternal: command === "build" ? true : undefined } } },
   // 构建时 TanStack 预渲染会起 `vite preview`（host 默认 localhost）再用 fetch 连它；
   // localhost 解析成 ::1 和 127.0.0.1 两个地址时两边可能各挑一个，导致 ECONNREFUSED。钉死 IPv4 回环。
   preview: { host: "127.0.0.1" },
@@ -76,7 +78,7 @@ export default defineConfig(({ command }) => ({
       // 偏好存 localStorage；没选过跟系统语言（`custom-system`，见 src/lib/i18n.ts），再退到基准语言。
       strategy: ["localStorage", "custom-system", "baseLocale"],
     }),
-    // SPA 模式：构建时只预渲染一个壳（`_shell.html`），产物全是静态文件，没有 Node 服务端。
+    // SPA 模式：构建时只预渲染一个壳（`_shell.html`），静态文件自己就能用；服务端包另外拿来画首屏（`ssr/render.js`），没有它也照常。
     tanstackStart({ spa: { enabled: true } }),
     tailwindcss(),
     viteReact(),

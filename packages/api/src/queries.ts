@@ -25,7 +25,7 @@ import {
 import { get } from "./http";
 import { keepEvents, readKeptEvents } from "./device-store";
 import { mergeTail, type SessionEventsData } from "./event-window";
-import { takeFirstEvents } from "./first-screen";
+import { takeBootEvents, takeFirstEvents } from "./first-screen";
 import { keys } from "./keys";
 import type { NestedCallView } from "@komo/protocol";
 import { globalLive } from "./global-stream";
@@ -205,6 +205,7 @@ export function useSessionEvents(session: string) {
       }
       return { events, next: from, older: false };
     },
+    initialData: () => takeBootEvents(session),
     // 离开再回来要重新补读：缓存里的事件在不看它的时候没有人在追加。
     gcTime: 0,
     staleTime: Infinity,

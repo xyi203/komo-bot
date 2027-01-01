@@ -276,6 +276,8 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     }
     let api = Api::new(Arc::clone(&state), addr);
     let easytier = Arc::clone(&api.easytier);
+    let web = Arc::clone(&api.web);
+    tokio::spawn(async move { web.renderer.ready().await.is_some() });
     let app = crate::http::router(api);
     if snapshot.start_only.easytier
         && let Some(oidc) = &snapshot.start_only.oidc

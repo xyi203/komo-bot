@@ -32,6 +32,8 @@ komo --version
 komo gateway start   # 第一次会写最小的 config.toml 与 0600 的 .env，再打印登录链接
 ```
 
+想让没缓存的那次打开更快，再把 `bun`（1.3 以上）放到 `komo` 旁边或 Gateway 的 `PATH` 里，重启后 Gateway 用它画首屏；不装也照常（`docs/web.md` §4）。
+
 数据目录默认 `~/.komo`（或 `KOMO_HOME`）。**状态都在这里**：`durable.db*`、`aux.db*`、`sessions/`、`runtime/`（含 `vapid.json`）、`mcp/<name>/credentials.json`、`env.sealed`、`vault.json`。解开这两个加密文件的钥匙例外，在 `~/.config/komo/vault-*.key`（`docs/vault.md` §2）。
 
 ### 1.2 config.toml 要点

@@ -2,6 +2,8 @@
 // 一个 localStorage 键存一份 { 条目 id: 布尔 }，键的先后就是最近点过的先后（旧的在前），超过上限丢最久没点过的（LRU），
 // 不会越攒越多。每次写都重读一遍再写，别的标签页刚记的不丢。读写失败（隐私模式、配额）就当没记过，界面照常，只是不记住。
 
+import { hideStored } from "./hydration";
+
 export type RememberStore = Pick<Storage, "getItem" | "setItem">;
 
 export const REMEMBER_LIMIT = 200;
@@ -31,7 +33,8 @@ export function parseRemembered(text: string | null): Record<string, boolean> {
 export function readRemembered(storeKey: string, id: string, store: RememberStore | undefined = browserStore()): boolean | undefined {
   if (!store) return undefined;
   try {
-    return parseRemembered(store.getItem(storeKey))[id];
+    const value = parseRemembered(store.getItem(storeKey))[id];
+    return value === undefined || hideStored() ? undefined : value;
   } catch {
     return undefined;
   }

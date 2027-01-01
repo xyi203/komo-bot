@@ -70,6 +70,7 @@ fn hostname(raw: &str) -> String {
 pub struct WebAuth {
     hosts: HostPolicy,
     web_dir: Option<PathBuf>,
+    pub(crate) renderer: crate::render::Renderer,
     /// 静态文件的 gzip 结果：键是文件路径，按（修改时间、长度）判断还新不新。
     gzipped: std::sync::Mutex<std::collections::HashMap<PathBuf, Gzipped>>,
 }
@@ -85,6 +86,7 @@ impl WebAuth {
     pub fn new(listen: SocketAddr, trusted_hosts: &[String], web_dir: Option<PathBuf>) -> Self {
         WebAuth {
             hosts: HostPolicy::new(listen, trusted_hosts),
+            renderer: crate::render::Renderer::new(web_dir.clone()),
             web_dir,
             gzipped: Default::default(),
         }
@@ -171,6 +173,11 @@ pub async fn fallback(State(api): State<Api>, request: Request) -> Response {
     };
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         return StatusCode::NOT_FOUND.into_response();
+    }
+    if *request.method() == Method::GET
+        && let Some(page) = crate::http::first_screen::page(&api, &path, request.headers()).await
+    {
+        return page;
     }
     match resolve(dir, &path).await {
         Some(file) => {
@@ -282,19 +289,7 @@ async fn gzipped(web: &WebAuth, file: &Path, body: &[u8]) -> Option<axum::body::
             return Some(hit.body.clone());
         }
     }
-    let raw = body.to_vec();
-    let compressed = tokio::task::spawn_blocking(move || {
-        use std::io::Write;
-        let mut encoder = flate2::write::GzEncoder::new(
-            Vec::with_capacity(raw.len() / 3),
-            flate2::Compression::default(),
-        );
-        encoder.write_all(&raw).ok()?;
-        encoder.finish().ok()
-    })
-    .await
-    .ok()??;
-    let compressed = axum::body::Bytes::from(compressed);
+    let compressed = axum::body::Bytes::from(gzip_bytes(body.to_vec()).await?);
     web.gzipped
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -363,6 +358,42 @@ async fn serve_file(
         .header(header::CONTENT_LENGTH, length)
         .body(body)
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// 画好的一页，头和壳的一样；每次都不同，不进缓存。
+pub(crate) async fn html_page(html: String, gzip: bool) -> Response {
+    let builder = Response::builder()
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::REFERRER_POLICY, "no-referrer")
+        .header(header::X_FRAME_OPTIONS, "DENY")
+        .header(header::VARY, "Accept-Encoding");
+    let compressed = if gzip {
+        gzip_bytes(html.clone().into_bytes()).await
+    } else {
+        None
+    };
+    match compressed {
+        Some(body) => builder
+            .header(header::CONTENT_ENCODING, "gzip")
+            .body(body.into()),
+        None => builder.body(html.into()),
+    }
+    .expect("HTML 响应")
+}
+
+async fn gzip_bytes(raw: Vec<u8>) -> Option<Vec<u8>> {
+    tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+        let mut encoder = flate2::write::GzEncoder::new(
+            Vec::with_capacity(raw.len() / 3),
+            flate2::Compression::default(),
+        );
+        encoder.write_all(&raw).ok()?;
+        encoder.finish().ok()
+    })
+    .await
+    .ok()?
 }
 
 fn content_type(file: &Path) -> &'static str {

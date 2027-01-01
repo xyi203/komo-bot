@@ -1,6 +1,7 @@
-import { followGlobalStream, keepOnDevice, markSignedOut, prefetchAuthMe, prefetchBots, setUnauthorizedHandler } from "@komo/api";
+import { boot, followGlobalStream, keepOnDevice, markSignedOut, prefetchAuthMe, prefetchBots, seedFirstScreen, setUnauthorizedHandler } from "@komo/api";
 import { QueryClient } from "@tanstack/react-query";
 import { createRouter } from "@tanstack/react-router";
+import { beginHydration } from "./lib/hydration";
 import { routeTree } from "./routeTree.gen";
 
 export function getRouter() {
@@ -10,7 +11,9 @@ export function getRouter() {
   });
   // 任何 `/v1/**` 回 401（或 SSE 重连前发现登录失效）：守卫换成登录页。
   setUnauthorizedHandler(() => markSignedOut(queryClient));
+  seedFirstScreen(queryClient);
   if (typeof window !== "undefined") {
+    beginHydration(!!boot());
     // 先画这台设备上次存下的，再等新的
     keepOnDevice(queryClient, __KOMO_SHAPE__);
     prefetchAuthMe(queryClient);

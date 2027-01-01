@@ -85,6 +85,7 @@ export function ChatLayout({
           <>
             <div
               ref={scroller}
+              data-chat-scroller
               onScroll={(event) => {
                 const el = event.currentTarget;
                 onScroll?.(el);

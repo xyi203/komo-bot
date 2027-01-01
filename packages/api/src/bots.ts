@@ -11,7 +11,7 @@ import type {
   TaskListResponse,
 } from "@komo/protocol";
 import { useQuery, type QueryClient } from "@tanstack/react-query";
-import { firstScreen } from "./first-screen";
+import { boot, firstScreen } from "./first-screen";
 import { del, get, post, put } from "./http";
 import { globalLive } from "./global-stream";
 import { keys } from "./keys";
@@ -66,6 +66,14 @@ export function prefetchBots(queryClient: QueryClient) {
       return bots ? named(bots) : fetchBots();
     },
   });
+}
+
+/** 首屏由服务端画好时，画它用的登录状态和 bot 列表：服务端渲染前、网页接手前各放一次。 */
+export function seedFirstScreen(queryClient: QueryClient) {
+  const screen = boot()?.screen;
+  if (!screen) return;
+  queryClient.setQueryData(keys.authMe, screen.me);
+  if (screen.bots) queryClient.setQueryData(keys.bots, named(screen.bots));
 }
 
 /** 设置页读的：一个 bot 的定义与主动看看、Tidy-up 的现状。 */

@@ -277,6 +277,40 @@ pub struct McpServerConfig {
     /// 晚一层——白名单决定"有哪些"，这里决定"哪些先关着"。改它不重连服务器。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_tools: Vec<String>,
+    /// 某个 bot 单独连的那一份（`docs/mcp.md` §2.11）；不在配置文件里写，由 `bot.toml` 的 `own_apps` 派生。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<OwnApp>,
+}
+
+/// 一个 bot 自己连的应用：是哪个应用、归哪个 bot。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnApp {
+    pub app: String,
+    pub bot: String,
+}
+
+/// bot 标识取末尾几位接在应用名后面。
+const OWN_TAG: usize = 12;
+
+/// 某个 bot 自己连的那一份叫什么：登录文件、工具名、回调地址都按它分开。
+pub fn own_app_name(app: &str, bot: &str) -> String {
+    let id: Vec<char> = bot.chars().filter(char::is_ascii_alphanumeric).collect();
+    let tag: String = id[id.len().saturating_sub(OWN_TAG)..].iter().collect();
+    format!("{app}_{tag}")
+}
+
+/// 是哪个应用：bot 自己连的那一份去掉末尾的标识。
+pub fn app_of(server: &str) -> &str {
+    match server.rsplit_once('_') {
+        Some((app, tag))
+            if !app.is_empty()
+                && tag.len() == OWN_TAG
+                && tag.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
+        {
+            app
+        }
+        _ => server,
+    }
 }
 
 fn is_true(value: &bool) -> bool {
@@ -304,6 +338,14 @@ impl McpExposure {
 }
 
 impl McpServerConfig {
+    /// 在网页上登录的应用：换个账号再登一次就是另一份连接。
+    pub fn signs_in(&self) -> bool {
+        matches!(
+            self.transport,
+            McpTransport::Http { oauth: true, .. } | McpTransport::Outlook { .. }
+        )
+    }
+
     /// 一个工具实际的 exposure：`tool_exposure` 里的原名优先；其次是匹配的模式，字面部分最长的
     /// 那条赢（一样长按键的字典序）；都不中就是服务器的 `exposure`。
     ///
@@ -759,6 +801,17 @@ pub struct ConfigSnapshot {
 }
 
 impl ConfigSnapshot {
+    /// 这个 bot 能不能用这台服务器：自己连的只有它能用；同一个应用自己连了，就不再用全局那份。
+    pub fn app_usable(&self, profile: &crate::types::agent::AgentProfile, server: &str) -> bool {
+        match self.mcp.get(server).and_then(|config| config.own.as_ref()) {
+            Some(own) => own.bot == profile.id,
+            None => {
+                !profile.apps_off.iter().any(|app| app == server)
+                    && !self.mcp.contains_key(&own_app_name(server, &profile.id))
+            }
+        }
+    }
+
     /// 两份快照的差异，**只出键名不出值**（§3 第 3 步）。
     pub fn diff(&self, other: &ConfigSnapshot) -> Vec<KeyPath> {
         let left = serde_json::to_value(self).unwrap_or(serde_json::Value::Null);
@@ -983,6 +1036,7 @@ mod tests {
             outward: vec![],
             enabled: true,
             disabled_tools: vec![],
+            own: None,
         };
         let empty = snapshot();
         let mut one = snapshot();
@@ -1013,6 +1067,7 @@ mod tests {
             outward: vec!["issue_transit".into(), "apollo_*".into()],
             enabled: true,
             disabled_tools: vec![],
+            own: None,
         };
         assert!(server.outward_of("issue_transit"));
         assert!(server.outward_of("apollo_apply_change"));
@@ -1035,6 +1090,7 @@ mod tests {
             outward: vec![],
             enabled: true,
             disabled_tools: vec![],
+            own: None,
         };
         server
             .tool_exposure

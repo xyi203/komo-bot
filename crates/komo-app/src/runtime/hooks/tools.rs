@@ -96,8 +96,9 @@ pub(super) fn services(state: &App, resolved: &Resolved, tools: &ToolSet) -> Vec
     }
     // 沙箱里的任务没有 `context`，请不了用户。
     if tools.get("context").is_some() {
+        let config = state.base.snapshot();
         for server in state.cards().disconnected() {
-            if resolved.profile.apps_off.contains(&server) {
+            if !config.app_usable(&resolved.profile, &server) {
                 continue;
             }
             let name = namespace_name(&server);

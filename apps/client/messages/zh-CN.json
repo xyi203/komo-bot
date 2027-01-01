@@ -927,5 +927,8 @@
   "bot_rules": "规则",
   "bot_rules_add": "添加",
   "bot_rules_none": "还没有规则",
-  "bot_rules_hint": "它是谁、怎么做事。下一轮对话起生效，它自己也会更新这份。"
+  "bot_rules_hint": "它是谁、怎么做事。下一轮对话起生效，它自己也会更新这份。",
+  "bot_apps": "Bot 的连接",
+  "bot_apps_shared": "全局连接的应用，它也能用",
+  "bot_app_actions": "{name} 的操作"
 }

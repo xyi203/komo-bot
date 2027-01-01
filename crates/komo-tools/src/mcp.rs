@@ -773,6 +773,8 @@ impl McpConnection {
         let status = self.status();
         McpServerView {
             name: status.name,
+            bot: self.config.own.as_ref().map(|own| own.bot.clone()),
+            app: self.config.own.as_ref().map(|own| own.app.clone()),
             state: status.state,
             detail: status.detail,
             issue: match self.link.try_lock().as_deref() {
@@ -1592,6 +1594,7 @@ mod tests {
             outward: vec![],
             enabled: true,
             disabled_tools: vec![],
+            own: None,
         };
         let (kept, missing) = select(&config, &listed);
         assert_eq!(
@@ -1799,6 +1802,7 @@ server.serve_forever()
                 outward: vec![],
                 enabled: true,
                 disabled_tools: vec![],
+                own: None,
             }
         }
 

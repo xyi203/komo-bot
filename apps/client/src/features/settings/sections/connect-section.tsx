@@ -44,7 +44,9 @@ function Apps() {
   const mcp = useMcp();
   if (mcp.isError) return <BlockError message={m.mcp_load_error({ message: errorText(mcp.error) })} onRetry={() => void mcp.refetch()} />;
   if (!mcp.data) return <SkeletonRows count={3} />;
-  if (mcp.data.servers.length === 0) {
+  // bot 自己连的在它的设置页里
+  const shared = mcp.data.servers.filter((server) => !server.bot);
+  if (shared.length === 0) {
     return (
       <Panel className="py-4">
         <p className="m-0 text-label text-muted">{m.mcp_none()}</p>
@@ -52,7 +54,7 @@ function Apps() {
     );
   }
   // 断开的排在后面
-  const apps = [...mcp.data.servers].sort((a, b) => Number(b.enabled) - Number(a.enabled));
+  const apps = shared.sort((a, b) => Number(b.enabled) - Number(a.enabled));
   return apps.map((app) => (
     <button key={app.name} type="button" onClick={() => selectSettingsSection("connect", app.name)} className="flex min-h-16 w-full cursor-pointer items-center gap-3.5 border-b border-rule py-3 text-left last:border-b-0">
       <AppIcon name={app.name} />

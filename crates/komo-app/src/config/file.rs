@@ -12,8 +12,8 @@ use komo_kernel::protocol::config::{
     CompactionConfig, ConfigSnapshot, DEFAULT_GOOGLE_SECRET_ENV, DEFAULT_HINDSIGHT_MIN_RERANKER,
     DEFAULT_OIDC_SECRET_ENV, DEFAULT_TELEGRAM_TOKEN_ENV, ExecutionConfig, GOOGLE_ISSUER,
     HINDSIGHT_MIN_RERANKER_ENV, HindsightConfig, KeyPath, McpExposure, McpOauthClient,
-    McpServerConfig, McpTransport, MemoryConfig, OidcConfig, PathsConfig, PushConfig, SourceFile,
-    StartOnly, TelegramConfig,
+    McpServerConfig, McpTransport, MemoryConfig, OidcConfig, OwnApp, PathsConfig, PushConfig,
+    SourceFile, StartOnly, TelegramConfig, own_app_name,
 };
 use komo_kernel::types::agent::{AgentConfig, LookAroundConfig, LookAroundFrequency};
 use komo_kernel::types::memory::{MemoryScope, MemoryScopeParseError};
@@ -619,6 +619,7 @@ impl McpServerSection {
             outward: self.outward,
             enabled: self.enabled,
             disabled_tools: self.disabled_tools,
+            own: None,
         })
     }
 }
@@ -796,7 +797,7 @@ pub(super) fn assemble(
             .map(|section| section.into_config(secrets)),
     };
 
-    let mcp = file
+    let mut mcp: BTreeMap<String, McpServerConfig> = file
         .mcp
         .servers
         .into_iter()
@@ -859,6 +860,7 @@ pub(super) fn assemble(
         default_bot,
         agents,
     };
+    add_own_apps(&mut mcp, &agent);
     let model = agent
         .get(&agent.default_bot)
         .and_then(|profile| model_catalog.completion(&profile.model))
@@ -910,6 +912,28 @@ pub(super) fn assemble(
         },
         bot_unknown,
     ))
+}
+
+/// 每个 bot 自己连的应用（`bot.toml` 的 `own_apps`）各成一台服务器：设置照抄全局那台，名字不同，登录就各存各的。
+/// 全局那台断开了，它照样连着。配置里没有的、不是网页登录的跳过。
+fn add_own_apps(mcp: &mut BTreeMap<String, McpServerConfig>, agent: &AgentConfig) {
+    for (bot, profile) in &agent.agents {
+        for app in &profile.own_apps {
+            let name = own_app_name(app, bot);
+            let Some(base) = mcp.get(app).filter(|base| base.signs_in()) else {
+                continue;
+            };
+            let own = McpServerConfig {
+                enabled: true,
+                own: Some(OwnApp {
+                    app: app.clone(),
+                    bot: bot.clone(),
+                }),
+                ..base.clone()
+            };
+            mcp.entry(name).or_insert(own);
+        }
+    }
 }
 
 fn assemble_catalog(

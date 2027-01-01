@@ -117,6 +117,9 @@ pub struct BotUpdateRequest {
     /// 每天最多发给别的 bot 几条（1–500）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_messages_per_day: Option<u32>,
+    /// 它自己单独连的应用，整份名单（配置里的名字）；拿掉的连登录一起删。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_apps: Option<Vec<String>>,
     /// 不给它用的应用，整份名单（配置里的名字）；空数组 = 都能用。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apps_off: Option<Vec<String>>,
@@ -157,6 +160,9 @@ pub struct BotDetail {
     /// 每天最多发给别的 bot 几条（默认 30）。
     #[serde(default = "default_per_day")]
     pub bot_messages_per_day: u32,
+    /// 它自己单独连的应用（配置里的名字）。
+    #[serde(default)]
+    pub own_apps: Vec<String>,
     /// 不给它用的应用（配置里的名字）。
     #[serde(default)]
     pub apps_off: Vec<String>,

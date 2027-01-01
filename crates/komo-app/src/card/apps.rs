@@ -1,5 +1,6 @@
 //! 应用里每个工具的四档权限：直接做是「不用问」里的一条规则，每次先问另记一份，不许用是配置里的 `disabled_tools`。
 
+use komo_kernel::protocol::config::app_of;
 use komo_kernel::protocol::http::{McpServerView, McpToolView, PermissionKind, ToolPermission};
 
 use super::store::{self, NewRule};
@@ -62,7 +63,8 @@ pub(crate) fn tool_rule(server: &str, tool: &str) -> NewRule {
 }
 
 fn tool_key(server: &str, tool: &str) -> String {
-    format!("{server}/{tool}")
+    // 各个 bot 自己连的那几份和全局那份是同一套权限
+    format!("{}/{tool}", app_of(server))
 }
 
 /// 只是查看。服务器自称只读、做的却是要先问的事，照会修改的算。

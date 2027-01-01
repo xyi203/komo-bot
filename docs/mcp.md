@@ -326,6 +326,19 @@ description     = "Outlook 邮箱：搜索、读信、写草稿"
 
 邮件正文是外部内容，可能夹带给模型的指令。所以两边都不给 Bot 发送的工具。
 
+### 2.11 一个 bot 单独连的应用（2027-01-01）
+
+`bot.toml` 的 `own_apps = ["gmail"]`：同一个应用给这个 bot 换一个账号，登录单独存，别的 bot 用不到。
+
+- **派生一台服务器**：加载配置时照抄 `[mcp.servers.gmail]`，名字是 `gmail_<bot uuid 末 12 位>`（`own_app_name`），`own` 记着是哪个应用、归谁。
+  名字不同，凭证目录、工具名、OAuth 回调就都是分开的，连接、重连、登录走的还是同一套代码。全局那台 `enabled = false` 不影响它。
+- **谁能用**：`ConfigSnapshot::app_usable`。自己连的只进这个 bot 的能力面；自己连了的应用，全局那台就不再给它，没登录好之前也不退回全局账号，免得用错账号。
+- **只支持网页登录的**（`oauth = true` 与 Outlook）。填密钥的、本机命令的换不了账号，写进 `own_apps` 也跳过；接口直接 400。
+- **工具权限共用**：四档权限按应用记（`app_of` 去掉末尾的标识），改全局那台的，自己连的跟着变。
+- **断开**：从 `own_apps` 拿掉就删凭证文件；删 bot 也删。不去对方那里撤销授权。
+- 接口：`PUT /v1/bots/{id}` 的 `own_apps`（整份名单）；登录照旧 `POST /v1/mcp/<派生的名字>/oauth/start`。`GET /v1/mcp` 里这种的多 `bot` 与 `app`，设置的「连接」不列它们。
+- 测试：`komo-gateway/tests/mcp/own.rs`，`hooks_tests` 的 `a_bot_uses_its_own_sign_in_and_never_another_bots`。
+
 ## 3. 暴露方式（2026-10-14，照 pi）
 
 MCP 工具默认**不声明给模型**，只在 codemode 脚本里调：一台服务器几十个工具的 schema 每次请求都带，

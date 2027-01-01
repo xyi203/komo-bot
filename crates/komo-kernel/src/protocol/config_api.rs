@@ -483,6 +483,11 @@ pub struct McpServersResponse {
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct McpServerView {
     pub name: String,
+    /// 只归一个 bot 用的那一份：哪个 bot、是哪个应用（`name` 带着 bot 的标识）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
     pub state: McpServerState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,

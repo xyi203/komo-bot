@@ -32,6 +32,7 @@ pub struct BotPatch {
     pub accept_bot_messages: Option<bool>,
     pub bot_messages_per_day: Option<u32>,
     /// 整份名单；空的 = 删掉这一项。
+    pub own_apps: Option<Vec<String>>,
     pub apps_off: Option<Vec<String>>,
     pub skills_off: Option<Vec<String>>,
 }
@@ -48,6 +49,9 @@ pub(super) struct BotFile {
     pub effort: Option<String>,
     pub tools: Option<Vec<String>>,
     pub skills: Option<Vec<String>>,
+    /// 它自己单独连的应用。
+    #[serde(default)]
+    pub own_apps: Vec<String>,
     /// 不给它用的应用与 skill；缺省都能用。
     #[serde(default)]
     pub apps_off: Vec<String>,
@@ -98,6 +102,7 @@ impl BotFile {
                 .filter(|e| !e.as_str().is_empty()),
             tools: self.tools,
             skills: self.skills,
+            own_apps: self.own_apps,
             apps_off: self.apps_off,
             skills_off: self.skills_off,
             workspace: self.workspace.map(|path| resolve(base, path)),
@@ -263,6 +268,7 @@ pub fn render_bot_toml(profile: &AgentProfile) -> String {
         let array: Array = skills.iter().map(String::as_str).collect();
         doc["skills"] = value(array);
     }
+    set_names(doc.as_table_mut(), "own_apps", &profile.own_apps);
     set_names(doc.as_table_mut(), "apps_off", &profile.apps_off);
     set_names(doc.as_table_mut(), "skills_off", &profile.skills_off);
     if let Some(workspace) = &profile.workspace {
@@ -412,6 +418,7 @@ pub fn create_bot_toml(
             .filter(|e| !e.as_str().is_empty()),
         tools: None,
         skills: None,
+        own_apps: Vec::new(),
         apps_off: Vec::new(),
         skills_off: Vec::new(),
         workspace: None,
@@ -502,6 +509,9 @@ pub fn patch_bot_toml_text(toml_text: &str, patch: &BotPatch) -> Result<String, 
         } else {
             table.insert("bot_messages_per_day", value(i64::from(per_day)));
         }
+    }
+    if let Some(names) = &patch.own_apps {
+        set_names(table, "own_apps", names);
     }
     if let Some(names) = &patch.apps_off {
         set_names(table, "apps_off", names);
@@ -657,6 +667,7 @@ mod tests {
             effort: None,
             tools: None,
             skills: None,
+            own_apps: Vec::new(),
             apps_off: Vec::new(),
             skills_off: Vec::new(),
             workspace: None,

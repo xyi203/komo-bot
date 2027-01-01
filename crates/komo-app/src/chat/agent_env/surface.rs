@@ -25,7 +25,12 @@ pub(crate) fn surface_for(
         catalog,
         &crate::bot_files::bot_dir_of(config, &resolved.agent_id).join("bot.toml"),
     );
-    let off = &resolved.profile.apps_off;
+    let profile = &resolved.profile;
+    let servers = config.mcp.keys();
+    let off: Vec<&String> = servers
+        .filter(|server| !config.app_usable(profile, server))
+        .chain(&profile.apps_off)
+        .collect();
     if off.is_empty() {
         return surface;
     }

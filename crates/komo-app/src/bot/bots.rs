@@ -12,6 +12,7 @@ use crate::config::{
 };
 use jiff::Timestamp;
 use komo_kernel::protocol::config::ConfigSnapshot;
+use komo_kernel::protocol::config::own_app_name;
 use komo_kernel::protocol::http::{
     BotActivity, BotCreateRequest, BotDetail, BotListResponse, BotRow, BotStatus, BotUpdateRequest,
     ErrorCode, TaskListResponse, TaskState,
@@ -332,6 +333,9 @@ pub(crate) async fn update(
         .filter(|m| !m.is_empty())
         .unwrap_or(&profile.model);
     check_effort(bots, effective_model, request.effort.as_deref())?;
+    if let Some(apps) = &request.own_apps {
+        check_own_apps(bots, &profile, apps)?;
+    }
 
     let patch = BotPatch {
         name: request.name,
@@ -343,6 +347,7 @@ pub(crate) async fn update(
         card: request.card,
         accept_bot_messages: request.accept_bot_messages,
         bot_messages_per_day: request.bot_messages_per_day,
+        own_apps: request.own_apps.clone(),
         apps_off: request.apps_off,
         skills_off: request.skills_off,
     };
@@ -356,12 +361,50 @@ pub(crate) async fn update(
         edit_bot_toml_file(&path, |text| patch_bot_toml_text(text, &patch))
     })
     .await?;
+    if let Some(kept) = &request.own_apps {
+        let dropped = profile.own_apps.iter().filter(|app| !kept.contains(app));
+        sign_out(bots, id, dropped)?;
+    }
     detail(bots, id).await
+}
+
+/// 新加的要在配置里、而且是网页登录的：填密钥的换不了账号。
+fn check_own_apps(bots: &Bots, profile: &AgentProfile, apps: &[String]) -> OperationResult<()> {
+    let snapshot = bots.base.snapshot();
+    for app in apps.iter().filter(|app| !profile.own_apps.contains(app)) {
+        match snapshot.mcp.get(app) {
+            Some(server) if server.own.is_none() && server.signs_in() => {}
+            Some(_) => {
+                return Err(OperationError::invalid(format!(
+                    "{app} 不是在网页上登录的应用，不能单独连"
+                )));
+            }
+            None => return Err(OperationError::not_found(format!("应用 `{app}`"))),
+        }
+    }
+    Ok(())
+}
+
+/// 删掉它自己连的这几个应用存着的登录。
+fn sign_out<'a>(
+    bots: &Bots,
+    id: &str,
+    apps: impl Iterator<Item = &'a String>,
+) -> OperationResult<()> {
+    let snapshot = bots.base.snapshot();
+    for app in apps {
+        komo_tools::mcp_auth::forget(&snapshot.start_only.data_dir, &own_app_name(app, id))
+            .map_err(|error| {
+                OperationError::new(ErrorCode::Internal, format!("删 {app} 的登录失败：{error}"))
+            })?;
+    }
+    Ok(())
 }
 
 /// 软删。默认 bot、名下还有在跑工作的 bot 回 Conflict。
 pub(crate) async fn delete(bots: &Bots, id: &str) -> OperationResult<()> {
     let sessions = sessions_to_close(bots, id).await?;
+    let own_apps = profile_of(bots, id)?.own_apps;
     let now = bots.base.clock.now();
     let id_owned = id.to_owned();
     run_bot_edit(bots, |_, snapshot| {
@@ -379,6 +422,7 @@ pub(crate) async fn delete(bots: &Bots, id: &str) -> OperationResult<()> {
             .map_err(|e| EditError::Invalid(format!("移走 bot 目录失败：{e}")))
     })
     .await?;
+    sign_out(bots, id, own_apps.iter())?;
     let core = bots.base.core()?;
     for session in sessions {
         core.delete_session(&session, false).await?;
@@ -430,6 +474,7 @@ pub(crate) async fn detail(bots: &Bots, id: &str) -> OperationResult<BotDetail> 
         card: profile.peers.card.clone(),
         accept_bot_messages: profile.peers.accept,
         bot_messages_per_day: profile.peers.per_day,
+        own_apps: profile.own_apps.clone(),
         apps_off: profile.apps_off.clone(),
         skills_off: profile.skills_off.clone(),
     })

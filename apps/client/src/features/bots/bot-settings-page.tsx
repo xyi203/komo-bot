@@ -11,6 +11,7 @@ import { errorText } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { BotAvatar } from "./bot-avatar";
+import { OwnApps } from "./bot-own-apps";
 import { Knowledge } from "./bot-knowledge";
 import { DeskGroup, deskLink, DeskRow, DeskSelect, DeskTabs, ModeGroup } from "./desktop-parts";
 import { botLooks, COLORS, DEFAULT_LOOK } from "./face";
@@ -81,6 +82,7 @@ export function BotSettingsPage({ id }: { id: string }) {
             />
             {tab === "settings" ? (
               <>
+                <OwnApps detail={bot.data} />
                 <ModeGroup detail={bot.data} />
                 <Model detail={bot.data} />
                 <Trouble id={id} />

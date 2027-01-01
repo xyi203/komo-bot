@@ -927,5 +927,8 @@
   "bot_rules": "Rules",
   "bot_rules_add": "Add",
   "bot_rules_none": "No rules yet",
-  "bot_rules_hint": "Who it is and how it works. Applies from the next turn. The assistant may also update this."
+  "bot_rules_hint": "Who it is and how it works. Applies from the next turn. The assistant may also update this.",
+  "bot_apps": "Assistant's connections",
+  "bot_apps_shared": "It can also use the apps connected for all assistants",
+  "bot_app_actions": "Actions for {name}"
 }

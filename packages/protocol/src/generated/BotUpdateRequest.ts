@@ -21,6 +21,10 @@ accept_bot_messages?: boolean,
  */
 bot_messages_per_day?: number, 
 /**
+ * 它自己单独连的应用，整份名单（配置里的名字）；拿掉的连登录一起删。
+ */
+own_apps?: Array<string>, 
+/**
  * 不给它用的应用，整份名单（配置里的名字）；空数组 = 都能用。
  */
 apps_off?: Array<string>, 

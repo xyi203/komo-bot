@@ -2761,3 +2761,86 @@ async fn bot_tools_follow_bash_and_stay_out_of_the_sandbox() {
         assert!(!set.surface().allows(name), "{name}");
     }
 }
+
+/// 自己连的应用只有这个 bot 用得到，而且替掉全局那份；别的 bot 连的看不见。
+#[tokio::test]
+async fn a_bot_uses_its_own_sign_in_and_never_another_bots() {
+    use komo_kernel::protocol::config::own_app_name;
+    use komo_kernel::protocol::http::{BotCreateRequest, BotUpdateRequest};
+
+    struct Named(String);
+    #[async_trait::async_trait]
+    impl Tool for Named {
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition {
+                name: self.0.clone(),
+                description: "演示".into(),
+                parameters: serde_json::json!({ "type": "object" }),
+            }
+        }
+        async fn prepare(
+            &self,
+            _args: serde_json::Value,
+            _ctx: &ToolContext,
+        ) -> Result<ExecutionPlan, ToolError> {
+            unreachable!()
+        }
+        async fn execute(
+            &self,
+            _plan: ExecutionPlan,
+            _ctx: &ToolContext,
+            _sink: &mut dyn OutputWriter,
+        ) -> Result<ToolOutput, ToolError> {
+            unreachable!()
+        }
+    }
+    let servers = "\n[mcp.servers.mail]\nurl = \"http://127.0.0.1:9/mcp\"\noauth = true\n\
+                   \n[mcp.servers.plain]\nurl = \"http://127.0.0.1:9/mcp\"\n";
+    let world = World::new(&(config_with("", NO_MEMORY) + servers), finisher()).await;
+    let state = world.gateway.state();
+    let mine = state.snapshot().agent.default_bot.clone();
+    let request = BotCreateRequest {
+        name: "另一个".into(),
+        model: None,
+        effort: None,
+        avatar: None,
+        sandbox: None,
+        template: None,
+    };
+    let other = state.bots().create(request).await.unwrap().id;
+    let (own, theirs) = (own_app_name("mail", &mine), own_app_name("mail", &other));
+    let tool = |server: &str| format!("mcp__{server}__send");
+    state.chats().tool_executor.install(
+        ["mail", &own, &theirs]
+            .map(|server| Arc::new(Named(tool(server))) as Arc<dyn Tool>)
+            .to_vec(),
+    );
+    let set = |bot: &str, apps: &[&str]| {
+        let request = BotUpdateRequest {
+            own_apps: Some(apps.iter().map(ToString::to_string).collect()),
+            ..Default::default()
+        };
+        let bot = bot.to_owned();
+        async move { state.bots().update(&bot, request).await }
+    };
+    let conversation = world.conversation(None).await;
+
+    set(&other, &["mail"]).await.unwrap();
+    let tools = world.hooks().tools(conversation.clone()).await.unwrap();
+    assert!(tools.surface().allows(&tool("mail")));
+    assert!(!tools.surface().allows(&tool(&theirs)), "别的 bot 连的");
+
+    let detail = set(&mine, &["mail"]).await.unwrap();
+    assert_eq!(detail.own_apps, ["mail"]);
+    let tools = world.hooks().tools(conversation).await.unwrap();
+    assert!(tools.surface().allows(&tool(&own)));
+    assert!(
+        !tools.surface().allows(&tool("mail")),
+        "自己连了就不用全局的"
+    );
+    assert!(!tools.surface().allows(&tool(&theirs)));
+
+    for app in ["plain", "ghost", own.as_str()] {
+        assert!(set(&mine, &["mail", app]).await.is_err(), "{app}");
+    }
+}

@@ -739,6 +739,7 @@ mod tests {
             outward: vec![],
             enabled: true,
             disabled_tools: vec![],
+            own: None,
         }
     }
 

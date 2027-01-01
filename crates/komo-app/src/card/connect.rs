@@ -1,6 +1,9 @@
 //! 要用的应用没连接：出一张「连接」卡片，连上之后叫醒在等的会话。
 
-use komo_kernel::protocol::http::{Card, CardChoice, CardContent, ConnectCard, McpServerState};
+use komo_kernel::protocol::config::app_of;
+use komo_kernel::protocol::http::{
+    Card, CardChoice, CardContent, ConnectCard, McpServerState, McpServerView,
+};
 use komo_kernel::types::ids::SessionId;
 
 use super::store::{self, State};
@@ -10,7 +13,7 @@ use crate::error::{OperationError, OperationResult};
 
 /// 配置里的名字给人看的样子：`outlook` → `Outlook`。
 pub(crate) fn app_title(server: &str) -> String {
-    let mut chars = server.chars();
+    let mut chars = app_of(server).chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => String::new(),
@@ -29,22 +32,26 @@ impl Cards {
 
     /// 给用户一张连接卡片；回给 Bot 的话。
     pub(crate) async fn connect(&self, session: &SessionId, app: &str) -> OperationResult<String> {
-        let views = self.mcp.views();
-        let Some(view) = views
-            .iter()
-            .find(|view| view.name.eq_ignore_ascii_case(app))
-        else {
-            let names: Vec<_> = views.iter().map(|view| view.name.as_str()).collect();
+        let core = self.base.core()?;
+        let config = self.base.snapshot();
+        let bot = bot_of_session(core, Some(session.as_str()), &config.agent.default_bot).await;
+        let profile = config.agent.get(&bot);
+        let mut views = self.mcp.views();
+        // 别的 bot 自己连的不算
+        views.retain(|view| view.bot.as_ref().is_none_or(|owner| *owner == bot));
+        let named = |view: &&McpServerView| {
+            view.name.eq_ignore_ascii_case(app) || app_of(&view.name).eq_ignore_ascii_case(app)
+        };
+        // 自己连了的，先用自己那份
+        let own = views.iter().filter(|view| view.bot.is_some()).find(named);
+        let Some(view) = own.or_else(|| views.iter().find(named)) else {
+            let names: Vec<_> = views.iter().map(|view| app_of(&view.name)).collect();
             return Err(OperationError::invalid(format!(
                 "没有叫 {app} 的应用；现在有：{}",
                 names.join("、")
             )));
         };
         let title = app_title(&view.name);
-        let core = self.base.core()?;
-        let config = self.base.snapshot();
-        let bot = bot_of_session(core, Some(session.as_str()), &config.agent.default_bot).await;
-        let profile = config.agent.get(&bot);
         if profile.is_some_and(|profile| profile.apps_off.contains(&view.name)) {
             return Err(OperationError::invalid(format!(
                 "用户没让你用 {title}；要用的话，请用户改 bot.toml 的 apps_off"

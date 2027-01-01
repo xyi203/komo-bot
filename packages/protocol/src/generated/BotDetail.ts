@@ -23,6 +23,10 @@ accept_bot_messages: boolean,
  */
 bot_messages_per_day: number, 
 /**
+ * 它自己单独连的应用（配置里的名字）。
+ */
+own_apps: Array<string>, 
+/**
  * 不给它用的应用（配置里的名字）。
  */
 apps_off: Array<string>, 

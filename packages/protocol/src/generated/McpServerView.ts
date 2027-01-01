@@ -8,7 +8,11 @@ import type { McpTransportKind } from "./McpTransportKind";
 /**
  * 一台服务器：状态之外，再带传输方式与最近一次握手列出的工具。命令、URL、变量名不给。
  */
-export type McpServerView = { name: string, state: McpServerState, detail?: string, 
+export type McpServerView = { name: string, 
+/**
+ * 只归一个 bot 用的那一份：哪个 bot、是哪个应用（`name` 带着 bot 的标识）。
+ */
+bot?: string, app?: string, state: McpServerState, detail?: string, 
 /**
  * `failed` 时的原因，拆开给客户端按界面语言显示；`detail` 是同一件事的一句中文。
  */

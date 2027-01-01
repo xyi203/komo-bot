@@ -242,6 +242,9 @@ pub struct AgentProfile {
     /// 允许出现的 Skill（名字或来源）。`None` = 全部来源。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills: Option<Vec<String>>,
+    /// 这个 bot 单独连的应用（`[mcp.servers]` 里的名字，`docs/mcp.md` §2.11）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own_apps: Vec<String>,
     /// 这个 bot 不能用的应用（`[mcp.servers]` 里的名字）。不在这里的都能用，新加的也是。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub apps_off: Vec<String>,
@@ -287,6 +290,7 @@ impl AgentProfile {
             effort: None,
             tools: None,
             skills: None,
+            own_apps: Vec::new(),
             apps_off: Vec::new(),
             skills_off: Vec::new(),
             workspace: None,

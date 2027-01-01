@@ -126,7 +126,7 @@ const tile = "-ml-1 grid size-6 shrink-0 place-items-center rounded-sm bg-primar
 
 /** 右下角：开着的应用叠成一小摞，最多三个，后面一个加号；点开「连接」。 */
 function Apps() {
-  const servers = useMcp().data?.servers.filter((server) => server.enabled) ?? [];
+  const servers = useMcp().data?.servers.filter((server) => server.enabled && !server.bot) ?? [];
   return (
     <button type="button" aria-label={m.nav_connect_apps()} onClick={() => openSettings("connect")} className="relative flex h-9.5 shrink-0 cursor-pointer items-center rounded-full bg-raised px-3.5 shadow-ring after:absolute after:-inset-1">
       {servers.slice(0, 3).map((server) => (

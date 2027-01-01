@@ -1,11 +1,91 @@
-// Komo 的 service worker：只做两件事——收推送显示通知，点通知时回到网页。
-// 刻意不做离线缓存、不拦截 fetch：网页壳每次都向 Gateway 问最新的，不会被旧版本缓住。
-// 负载（JSON）：{ title, body, url, tag?, question? }，url 是站内路径（/chats/<id>、/）。
+// Komo 的 service worker：收推送显示通知、点通知时回到网页，以及把网页本身留在设备上。
+//
+// 留网页：每一代构建一个缓存（`komo-web-<构建号>`），里面是壳和它的全部脚本样式。打开网页直接给缓存里的壳，同时到 Gateway
+// 看有没有新的一代；新的一代全部下齐才启用，下次打开就是它（开着的页面由「有新版本」提示换）。接口从不经过这里。
+//
+// 推送负载（JSON）：{ title, body, url, tag?, question? }，url 是站内路径（/chats/<id>、/）。
 // question = { matter, id, options }：Item 的提问（komo item ask）。选项做成通知按钮（浏览器只给 Notification.maxActions 个，
 // 多出来的在网页里点），点一个按钮就 POST /v1/matters/{matter}/answer，等同于 komo item answer。
 
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
+
+const WEB = "komo-web-";
+
+/** 现在用的那一代：壳最后才写进去，有壳的才是下齐了的；后建的优先。 */
+async function keptWeb() {
+  const names = (await caches.keys()).filter((name) => name.startsWith(WEB));
+  for (const name of names.reverse()) {
+    const shell = await (await caches.open(name)).match("/");
+    if (shell) return { name, shell };
+  }
+  return undefined;
+}
+
+let updating;
+/** 和 Gateway 上的那一代对齐；返回此刻留着的是不是最新的。 */
+function updateWeb() {
+  updating ??= fetchWeb()
+    .catch(() => false)
+    .finally(() => {
+      updating = undefined;
+    });
+  return updating;
+}
+
+async function fetchWeb() {
+  const response = await fetch("/", { cache: "no-store", headers: { accept: "text/html" } });
+  if (!response.ok || response.redirected) return false;
+  const html = await response.text();
+  const build = /<meta name="komo-build" content="([^"]+)"/.exec(html)?.[1];
+  if (!build || build === "dev") return false;
+  const name = WEB + build;
+  const kept = await keptWeb();
+  if (kept?.name === name) return true;
+
+  const list = await (await fetch("/precache.json", { cache: "no-store" })).json();
+  // 正赶上换网页：壳和清单不是同一代，下次再来
+  if (list.build !== build) return false;
+  await caches.delete(name);
+  const cache = await caches.open(name);
+  await Promise.all(
+    list.files.map(async (file) => {
+      const asset = (await caches.match(file)) ?? (await fetch(file));
+      if (!asset.ok) throw new Error(`${file}: ${asset.status}`);
+      await cache.put(file, asset);
+    }),
+  );
+  const headers = new Headers(response.headers);
+  headers.delete("content-encoding");
+  headers.delete("content-length");
+  await cache.put("/", new Response(html, { headers }));
+  // 上一代留着：开着的旧页面还要从里面取懒加载的脚本
+  for (const old of await caches.keys()) {
+    if (old.startsWith(WEB) && old !== name && old !== kept?.name) await caches.delete(old);
+  }
+  return true;
+}
+
+/** 由网页自己处理的地址；接口、登录、Cloudflare 的路径和带扩展名的文件不是。 */
+const isPage = (path) => !/^\/(v1|auth|healthz|cdn-cgi|\.well-known)(\/|$)/.test(path) && !/\.[^/]+$/.test(path);
+
+self.addEventListener("fetch", (event) => {
+  const { request } = event;
+  const url = new URL(request.url);
+  if (request.method !== "GET" || url.origin !== self.location.origin) return;
+  if (request.mode === "navigate" && isPage(url.pathname)) {
+    event.respondWith(keptWeb().then((kept) => kept?.shell ?? fetch(request), () => fetch(request)));
+    event.waitUntil(updateWeb());
+  } else if (url.pathname.startsWith("/assets/")) {
+    event.respondWith(caches.match(url.pathname).then((kept) => kept ?? fetch(request), () => fetch(request)));
+  }
+});
+
+// 网页要换到最新的一代：下齐了回 true
+self.addEventListener("message", (event) => {
+  if (event.data?.type !== "komo:update") return;
+  event.waitUntil(updateWeb().then((latest) => event.ports[0]?.postMessage(latest)));
+});
 
 self.addEventListener("push", (event) => {
   let payload = {};

@@ -76,7 +76,7 @@ export function useAttachments(key: string) {
     },
     [key],
   );
-  const drafts = useSyncExternalStore(subscribe, () => boxes.get(key)?.drafts ?? EMPTY);
+  const drafts = useSyncExternalStore(subscribe, () => boxes.get(key)?.drafts ?? EMPTY, () => EMPTY);
 
   const add = useCallback((files: readonly File[]) => addAttachments(key, files), [key]);
 

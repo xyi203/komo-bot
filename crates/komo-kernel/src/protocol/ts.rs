@@ -30,19 +30,19 @@ use super::{
     CancelRunResponse, ChatListResponse, ConfigCheckResponse, ConfigEditResponse,
     ConfigEnvResponse, ConfigModelsResponse, ConfigReloadResponse, ConfigSettingsResponse,
     ConfigVersionRequest, CreateSessionRequest, DeleteSessionRequest, EnabledRequest,
-    EnvSetRequest, ErrorBody, EventPage, EventQuery, FileDiff, ForkSessionResponse, GlobalFrame,
-    HealthResponse, InterventionAnswerRequest, InterventionAnswerResponse,
-    InterventionListResponse, ItemActionRequest, ItemAddRequest, ItemAnswerRequest, ItemAskRequest,
-    ItemChatResponse, ItemDetail, ItemListResponse, ItemNoteReply, ItemNoteRequest,
-    JobListResponse, LocalLinkResponse, ManualCronRunResponse, McpReconnectRequest,
-    McpReconnectResponse, McpServersResponse, MemoryMigrateRequest, MemoryMigrateResponse,
-    MemoryRecallHit, MemoryRecallRequest, MemoryRecallResponse, ModelsResponse, NameSessionRequest,
-    ProviderMemoryList, ProviderMemoryQuery, ProviderModelsRequest, ProviderModelsResponse,
-    ProviderUpsertRequest, PurgeBlocked, PurgeSessionResponse, QueuedInputs, SessionChanges,
-    SessionLifecycleResponse, SessionListResponse, SessionModel, SetSessionModelRequest,
-    SettingRequest, SkillsResponse, SseFrame, SubmitRunRequest, SubmitRunResponse,
-    SuggestionActReply, SuggestionListResponse, TaskListResponse, ToolPermissionRequest,
-    UploadAttachmentResponse,
+    EnvSetRequest, ErrorBody, EventPage, EventQuery, FileDiff, FirstScreenResponse,
+    ForkSessionResponse, GlobalFrame, HealthResponse, InterventionAnswerRequest,
+    InterventionAnswerResponse, InterventionListResponse, ItemActionRequest, ItemAddRequest,
+    ItemAnswerRequest, ItemAskRequest, ItemChatResponse, ItemDetail, ItemListResponse,
+    ItemNoteReply, ItemNoteRequest, JobListResponse, LocalLinkResponse, ManualCronRunResponse,
+    McpReconnectRequest, McpReconnectResponse, McpServersResponse, MemoryMigrateRequest,
+    MemoryMigrateResponse, MemoryRecallHit, MemoryRecallRequest, MemoryRecallResponse,
+    ModelsResponse, NameSessionRequest, ProviderMemoryList, ProviderMemoryQuery,
+    ProviderModelsRequest, ProviderModelsResponse, ProviderUpsertRequest, PurgeBlocked,
+    PurgeSessionResponse, QueuedInputs, SessionChanges, SessionLifecycleResponse,
+    SessionListResponse, SessionModel, SetSessionModelRequest, SettingRequest, SkillsResponse,
+    SseFrame, SubmitRunRequest, SubmitRunResponse, SuggestionActReply, SuggestionListResponse,
+    TaskListResponse, ToolPermissionRequest, UploadAttachmentResponse,
 };
 use super::{
     BotActivity, BotCreateRequest, BotDetail, BotListResponse, BotMemoryEdit, BotUpdateRequest,
@@ -85,6 +85,7 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(ChatListResponse::export_all(&cfg))?;
     each(EventQuery::export_all(&cfg))?;
     each(EventPage::export_all(&cfg))?;
+    each(FirstScreenResponse::export_all(&cfg))?;
     each(SseFrame::export_all(&cfg))?;
     each(GlobalFrame::export_all(&cfg))?;
     each(AuthMeResponse::export_all(&cfg))?;

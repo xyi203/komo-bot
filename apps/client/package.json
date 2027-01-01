@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite dev",
-    "build": "node scripts/compile-i18n.mjs && vite build",
+    "build": "node scripts/compile-i18n.mjs && vite build && node scripts/pack-server.mjs",
     "typecheck": "node scripts/compile-i18n.mjs && tsc --noEmit",
     "lint": "node scripts/lint-i18n.mjs && oxlint",
     "test": "node scripts/compile-i18n.mjs && node --import ./scripts/test-resolve.mjs --test 'src/**/*.test.ts'"

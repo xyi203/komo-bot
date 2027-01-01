@@ -135,6 +135,7 @@ impl Running {
 
 /// 起一台，返回句柄（测试与 `run` 都用它）。
 pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
+    let starting = std::time::Instant::now();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let instance_id = komo_kernel::types::ids::uuid_v7_at(clock.now()).to_string();
     let token = random_token();
@@ -168,6 +169,18 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
         Some(lock) => lock,
         None => InstanceLock::acquire(&home, &instance_id, clock.now())?,
     };
+
+    // 先占住端口再开库：启动的这几秒里进来的连接在系统的队列里等着，第 9 步起挨个应答，
+    // 不会被拒绝（网页上就是「连不上」）。
+    let listen = options
+        .listen
+        .unwrap_or_else(|| snapshot.start_only.listen.clone());
+    let listener = tokio::net::TcpListener::bind(&listen)
+        .await
+        .map_err(|error| ServiceError::Listen {
+            addr: listen.clone(),
+            message: error.to_string(),
+        })?;
 
     // 3. 开库、造工具、开 `DurableCore`（`workspaces/` 目录、aux.db、durable.db 都在这一段）。
     let boot = Boot::open(BootOptions {
@@ -204,7 +217,9 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
         Arc::clone(&telegram),
         Arc::clone(&config),
     ));
+    let opened = starting.elapsed();
     let booted = boot.assemble(notifier).await?;
+    let assembled = starting.elapsed();
     let state = GatewayState::assemble(Assembly {
         app: Arc::clone(&booted.app),
         token: token.clone(),
@@ -222,17 +237,9 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     // 引擎恢复：订阅与看客先就位，再 `core.resume()`（次序见 `Booted::recover`）。
     let shutdown = Shutdown::new();
     let _ = booted.recover(&shutdown).await;
+    let recovered = starting.elapsed();
 
-    // 5. 绑监听——发现文件里要写真实地址，所以端口必须先定下来。
-    let listen = options
-        .listen
-        .unwrap_or_else(|| snapshot.start_only.listen.clone());
-    let listener = tokio::net::TcpListener::bind(&listen)
-        .await
-        .map_err(|error| ServiceError::Listen {
-            addr: listen.clone(),
-            message: error.to_string(),
-        })?;
+    // 5. 发现文件里要写真实地址（端口 0 也在第 2 步绑出来了）。
     let addr = listener
         .local_addr()
         .map_err(|error| ServiceError::Listen {
@@ -269,6 +276,8 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     }
     let api = Api::new(Arc::clone(&state), addr);
     let easytier = Arc::clone(&api.easytier);
+    let web = Arc::clone(&api.web);
+    tokio::spawn(async move { web.renderer.ready().await.is_some() });
     let app = crate::http::router(api);
     if snapshot.start_only.easytier
         && let Some(oidc) = &snapshot.start_only.oidc
@@ -287,7 +296,16 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
         }
     });
 
-    tracing::info!(%base_url, instance = %instance_id, "Gateway 就绪");
+    // 从启动算起，各段走到哪一刻：重启慢了照着它找是哪一段。
+    tracing::info!(
+        %base_url,
+        instance = %instance_id,
+        opened_ms = opened.as_millis() as u64,
+        assembled_ms = assembled.as_millis() as u64,
+        recovered_ms = recovered.as_millis() as u64,
+        ready_ms = starting.elapsed().as_millis() as u64,
+        "Gateway 就绪"
+    );
 
     Ok(Running {
         state,

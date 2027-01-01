@@ -16,6 +16,7 @@ pub mod config;
 pub mod documents;
 pub mod easytier;
 pub mod error;
+pub mod first_screen;
 pub mod idempotency;
 pub mod items;
 pub mod library;
@@ -133,6 +134,8 @@ pub fn router(api: Api) -> Router {
         .route("/auth/logout", post(auth::logout))
         .route("/auth/me", get(auth::me))
         .route("/auth/local", get(auth::local_login))
+        // 自己认人：没登录也回 200，只带登录状态。
+        .route("/v1/first-screen", get(first_screen::get))
         // MCP 授权回调自己认人（没登录跳去登录再回来），发起它的凭据与回调的浏览器常常不是同一条。
         .route("/v1/mcp/{name}/oauth/callback", get(mcp::oauth_callback));
     let guarded = shared_routes()

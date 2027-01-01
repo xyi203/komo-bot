@@ -726,7 +726,7 @@ Runtime 无法对任意 shell 和外部服务共同提交一个原子事务。�
 
 ### 8.7 Gateway 启动与进程回收
 
-业务启动序列在 `komo-app/src/boot.rs`（`Boot::open → assemble → recover → start_background`，停机是 `close_durable`），Gateway 的 `service::start` 与 App 的进程内测试驱动共用它；实例锁、配置、监听与发现文件归接入层。
+业务启动序列在 `komo-app/src/boot.rs`（`Boot::open → assemble → recover → start_background`，停机是 `close_durable`），Gateway 的 `service::start` 与 App 的进程内测试驱动共用它；实例锁、配置、监听与发现文件归接入层。端口在开库之前就占住：启动的几秒里进来的连接排队等着，不会被拒绝。
 
 ```text
 取得实例锁，打开 durable.db（校验 durable_meta 格式版本）与 aux.db（不打开旧 state.db，不跑旧 scheduler / audit outbox）
@@ -1025,6 +1025,7 @@ CLI 通过 HTTP 发命令，通过 SSE 观察运行。Gateway 内部采用函数
 | GET /auth/app?code=…&verifier=…[&next=] | 不要登录。手机 App 用系统浏览器带回来的一次性码和自己留着的口令换 `komo_session`；码两分钟、用一次，只在内存里 |
 | POST /auth/logout                | 不要登录。吊销当前 cookie 对应的会话并清 cookie；带 cookie 时核对 Origin |
 | GET /auth/me                     | 不要登录，永远 200：`AuthMeResponse`（`authenticated`、`oidc_configured`、`providers`（登录页的按钮：`id`、`name`）、`credential` = `web` / `local`、`subject`、`email`、`session_id`）。网页据此决定要不要跳 `/auth/login` |
+| GET /v1/first-screen            | 不要登录，永远 200：`FirstScreenResponse`——打开网页要的登录状态、bot 列表、`?bot=` / `?session=`（都不给就是默认 bot）那段对话的末尾一次给齐；没登录只有 `me`（`docs/web.md` §4） |
 | GET /v1/direct                   | 手机直连的配置（网络名、密钥、地址，`docs/clients.md` §5.2）；没开、或证书没办好时 404 |
 | GET /v1/direct/relay · POST /v1/direct/relay/{id} | 手机直连的接头：下行 SSE（首帧是编号，其余 base64），上行原始字节 |
 | GET /.well-known/acme-challenge/{token} | 不要登录。Let's Encrypt 核对域名，转给 `komo-direct` 回答 |
@@ -1035,7 +1036,7 @@ CLI 通过 HTTP 发命令，通过 SSE 观察运行。Gateway 内部采用函数
 
 除最小健康检查、`/auth/*` 与网页静态文件外，所有 `/v1/**` 统一认证（SSE 同），接受两种凭据：`Authorization: Bearer <本机令牌>`（`runtime/gateway.json`，`komo gateway start` 与本机开发用，不经 OIDC）、浏览器的会话 cookie；用 cookie 的**非 GET / HEAD** 请求另外核对 `Origin`（与 `Host` 同源，或等于 `[auth.oidc] public_url` 的源），否则 403。失败一律 401，不区分「没带」与「带错」。
 
-**网页壳与 Host 校验（`docs/clients.md` D5、D6）。** `/v1/*` 与 `/healthz` 之外的路径是网页壳的静态文件：从 `[web] dir` 读（没配就退到 `komo` 二进制旁的 `web/`，发布包与 `install.sh` 装在那里，§13.6），先找文件，没有扩展名的路径回落壳 html（`_shell.html`，客户端路由），带扩展名而找不到的 404；目录不存在不报错，只是没有网页（配置校验给一条警告）。文件不嵌进二进制，Rust 冷构建不依赖 Node。**所有路由**（含静态文件、`/healthz`、`/auth/*`）都先过 Host 校验：只放行回环（`127.0.0.1`、`::1`、`localhost`）、监听地址的主机部分、`[gateway] trusted_hosts`（主机名列表，经反向代理 / 隧道访问时填域名；端口不参与比较）和 `[auth.oidc] public_url` 的主机，其余一律 403——挡 DNS 重绑定，只负责放行、不替代鉴权。`[web] dir` 与 `trusted_hosts` 都是启动期键（§3 第 4 条）。**`[web] serve = false`（默认 `true`）**：网页单独发布时关掉静态托管，Gateway 只提供 `/v1/**`、`/auth/**`、`/healthz`，其余路径一律 404（不读 `[web] dir`，也不找二进制旁的 `web/`）；同一域名下由 Cloudflare 按路径把这三类分给 Gateway、其余给静态网页，所以**不做 CORS**（`docs/deploy.md`）。网页启动时读 `GET /healthz` 的 `protocol_version`（kernel 的 `PROTOCOL_VERSION`，**协议类型有不兼容改动时递增**）与 `version` 核对是否与自己配套。
+**网页壳与 Host 校验（`docs/clients.md` D5、D6）。** `/v1/*` 与 `/healthz` 之外的路径是网页壳的静态文件：从 `[web] dir` 读（没配就退到 `komo` 二进制旁的 `web/`，发布包与 `install.sh` 装在那里，§13.6），先找文件，没有扩展名的路径回落壳 html（`_shell.html`，客户端路由），带扩展名而找不到的 404；目录不存在不报错，只是没有网页（配置校验给一条警告）。文件不嵌进二进制，Rust 冷构建不依赖 Node。登录着整页打开 `/` 或 `/bots/{id}` 时，装了 Bun 就回画好对话的整页（`docs/web.md` §4），画不出来给壳。**所有路由**（含静态文件、`/healthz`、`/auth/*`）都先过 Host 校验：只放行回环（`127.0.0.1`、`::1`、`localhost`）、监听地址的主机部分、`[gateway] trusted_hosts`（主机名列表，经反向代理 / 隧道访问时填域名；端口不参与比较）和 `[auth.oidc] public_url` 的主机，其余一律 403——挡 DNS 重绑定，只负责放行、不替代鉴权。`[web] dir` 与 `trusted_hosts` 都是启动期键（§3 第 4 条）。**`[web] serve = false`（默认 `true`）**：网页单独发布时关掉静态托管，Gateway 只提供 `/v1/**`、`/auth/**`、`/healthz`，其余路径一律 404（不读 `[web] dir`，也不找二进制旁的 `web/`）；同一域名下由 Cloudflare 按路径把这三类分给 Gateway、其余给静态网页，所以**不做 CORS**（`docs/deploy.md`）。网页启动时读 `GET /healthz` 的 `protocol_version`（kernel 的 `PROTOCOL_VERSION`，**协议类型有不兼容改动时递增**）与 `version` 核对是否与自己配套。
 
 **登录（OIDC，2026-11-14，`docs/redesign.md` §2.9、P21；真实提供方上的流程未实测，见 `docs/clients.md`「操作者怎么实测」）。** komo 是 OIDC 的接入方（授权码 + PKCE S256），身份提供方是操作者自己搭的（Pocket ID；不写死任何提供方，端点全按 `{issuer}/.well-known/openid-configuration` 发现）。配置在 `config.toml` 的 `[auth.oidc]`，客户端密钥放 `.env`：
 

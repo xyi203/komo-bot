@@ -47,6 +47,9 @@ use komo_app::durable::DurableCore;
 /// 一页最多多少条（`limit` 不给时）。
 const PAGE: usize = 500;
 
+/// 打开一段对话先给最新的多少条（网页的 `EVENT_TAIL` 同值）。
+pub(crate) const TAIL: usize = 100;
+
 pub fn routes() -> Router<Api> {
     Router::new()
         .route("/v1/sessions/{id}/events", get(stream))
@@ -257,7 +260,7 @@ fn trim_json(event: &mut Value) -> bool {
 
 /// 一页按 `?lean=` 给：不要瘦身就原样，要就逐条 [`lean`] 再 [`trim_json`]。`next` 在瘦身前算好，丢掉的
 /// `tool.planned` 不影响游标。
-fn page_body(mut page: EventPage, lean_page: bool) -> Value {
+pub(crate) fn page_body(mut page: EventPage, lean_page: bool) -> Value {
     if lean_page {
         page.events.iter_mut().for_each(lean);
     }
@@ -348,7 +351,7 @@ fn tail(mut events: Vec<Event>, before: Option<Seq>, last: usize) -> Tail {
 const GZIP_MIN: usize = 16 * 1024;
 
 /// 一页 JSON；客户端接受 gzip 且够大就压了再给。压失败照原样给。
-async fn page_response<T: serde::Serialize>(page: T, gzip: bool) -> Response {
+pub(crate) async fn page_response<T: serde::Serialize>(page: T, gzip: bool) -> Response {
     let Ok(body) = serde_json::to_vec(&page) else {
         return Json(page).into_response();
     };
@@ -382,6 +385,37 @@ async fn page_response<T: serde::Serialize>(page: T, gzip: bool) -> Response {
     builder.body(Body::from(body)).expect("JSON 响应")
 }
 
+/// 一段对话 `before` 之前最新的 `last` 条（[`tail`]）。
+pub(crate) async fn tail_page(
+    api: &Api,
+    id: &str,
+    before: Option<Seq>,
+    last: usize,
+) -> ApiResult<EventPage> {
+    let all = feed::backfill_recent(
+        api.state.core()?,
+        &api.state.chats().state.recent,
+        Some(&api.state.snapshot().paths.sessions_dir),
+        id,
+        Seq(0),
+    )
+    .await
+    .map_err(failure)?;
+    let Tail {
+        events,
+        older,
+        older_cost_usd,
+    } = tail(all, before, last);
+    Ok(EventPage {
+        session: SessionId::from_raw(id),
+        next: events.last().map_or(Seq(0), |event| event.seq),
+        events,
+        more: false,
+        older: Some(older),
+        older_cost_usd,
+    })
+}
+
 async fn stream(
     State(api): State<Api>,
     Path(id): Path<String>,
@@ -403,29 +437,7 @@ async fn stream(
     );
 
     if !wants_stream && let Some(last) = query.last {
-        let all = feed::backfill_recent(
-            core,
-            &api.state.chats().state.recent,
-            Some(&sessions_dir),
-            &id,
-            Seq(0),
-        )
-        .await
-        .map_err(failure)?;
-        let Tail {
-            events,
-            older,
-            older_cost_usd,
-        } = tail(all, query.before, last as usize);
-        let next = events.last().map_or(Seq(0), |event| event.seq);
-        let page = EventPage {
-            session: SessionId::from_raw(id),
-            events,
-            next,
-            more: false,
-            older: Some(older),
-            older_cost_usd,
-        };
+        let page = tail_page(&api, &id, query.before, last as usize).await?;
         let body = page_body(page, query.lean == Some(true));
         return Ok(page_response(body, accepts_gzip(&headers)).await);
     }

@@ -12,6 +12,9 @@ pub const BOT_TOOLS: [&str; 4] = ["memory", "item", "task", "context"];
 /// 把活交给别的 agent 的工具（`runtime::agents`）。
 pub const AGENT_TOOL: &str = "agent";
 
+/// 由外部 agent 驱动的对话里唯一的工具：一次调用 = 它的一整轮（`docs/acp.md` §6）。不在工具目录里。
+pub const TURN_TOOL: &str = "agent_turn";
+
 /// 一份 Profile 在**这份工具目录**里挑出来的能力面。
 ///
 /// 目录里没有的名字**不算数**，而且必须报出来：静默采纳一份写错的配置，等于让操作者以为

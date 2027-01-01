@@ -25,8 +25,9 @@
 //! `komo.system` entry，段原样沿用——首请求与父的上一次请求逐字节同前缀。
 
 use crate::agent::context::{
-    ContextInput, PromptFacts, SECTION_BASE, SECTION_MEMORY_FILE, SECTION_PROJECT,
-    SECTION_SERVICES, SECTION_SHARED_MEMORY, SECTION_SKILLS, SECTION_SOUL, system_sections,
+    AGENT_TOOLS, ContextInput, PromptFacts, SECTION_BASE, SECTION_MEMORY_FILE, SECTION_PROJECT,
+    SECTION_SERVICES, SECTION_SHARED_MEMORY, SECTION_SKILLS, SECTION_SOUL, agent_base,
+    system_sections,
 };
 
 use komo_runtime::durable::harness::{PromptSection, ToolSet};
@@ -51,6 +52,7 @@ pub(super) fn build(
     mut shown: Vec<(String, String)>,
     tools: &ToolSet,
     compact_at: Option<u64>,
+    driven: bool,
 ) -> Vec<PromptSection> {
     const LIMITED: &str = "当前工具权限：";
     let limited = (!tools.full_script()).then(|| {
@@ -86,13 +88,22 @@ pub(super) fn build(
                 )
         });
     }
-    if tools.get("codemode").is_none() {
+    if driven || tools.get("codemode").is_none() {
         shown.retain(|(key, _)| key != SECTION_SERVICES);
     }
     if let Some((_, text)) = shown.iter_mut().find(|(key, _)| key == SECTION_BASE) {
-        if let Some(base) = limited {
+        if driven {
+            // 已经展示过的那份钉住，和别的段一样。
+            if !text.contains(AGENT_TOOLS) {
+                *text = agent_base(
+                    &resolved.workspace,
+                    state.bot_files(&resolved.agent_id).dir(),
+                    &skills_dirs(state, resolved),
+                );
+            }
+        } else if let Some(base) = limited {
             *text = base;
-        } else if text.contains(LIMITED)
+        } else if (text.contains(LIMITED) || text.contains(AGENT_TOOLS))
             && let Some((_, base)) = fresh(state, resolved, tools, compact_at)
                 .into_iter()
                 .find(|(key, _)| key == SECTION_BASE)
@@ -103,6 +114,15 @@ pub(super) fn build(
     shown
         .into_iter()
         .map(|(key, text)| PromptSection::new(key, text))
+        .collect()
+}
+
+fn skills_dirs(state: &App, resolved: &Resolved) -> Vec<String> {
+    let own = crate::bot_files::own::skills_dir(state.bot_files(&resolved.agent_id).dir());
+    std::iter::once(&own)
+        .chain(state.chats().skills.read().expect("skills 注册表").dirs())
+        .filter(|dir| dir.is_dir())
+        .map(|dir| dir.display().to_string())
         .collect()
 }
 
@@ -122,16 +142,10 @@ fn fresh(
     } else {
         Vec::new()
     };
-    let own_skills = crate::bot_files::own::skills_dir(files.dir());
-    let skills_dirs = std::iter::once(&own_skills)
-        .chain(state.chats().skills.read().expect("skills 注册表").dirs())
-        .filter(|dir| dir.is_dir())
-        .map(|dir| dir.display().to_string())
-        .collect();
     let input = ContextInput {
         project_files,
         workspace: resolved.workspace.clone(),
-        skills_dirs,
+        skills_dirs: skills_dirs(state, resolved),
         bot_dir: files.dir().to_path_buf(),
         services: super::tools::services(state, resolved, tools),
         // worker 不带 SOUL（`docs/lean.md` §7.9）：身份是 bot 的，worker 只做派给它的事。

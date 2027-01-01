@@ -722,7 +722,7 @@ impl Feed {
         let Ok(live) = LiveState::deserialize(value) else {
             return;
         };
-        if live.nested_tools.as_deref().is_none_or(<[_]>::is_empty) {
+        if !nested_view::has_steps(&live) {
             // 没有在跑的子调用：外层收尾时的帧是 `tool.result`，这里不发空快照。
             self.nested.remove(&conversation);
             return;

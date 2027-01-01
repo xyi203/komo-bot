@@ -9,7 +9,7 @@ import { formatMs } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import type { Call } from "./model";
-import { callBad, callBusy, callDetail, categoryOf, groupSummary, stepsListClass, thinkPreview, type Category, type Segment, type Step } from "./process";
+import { agentOf, callBad, callBusy, callDetail, categoryOf, groupSummary, stepsListClass, thinkPreview, type Category, type Segment, type Step } from "./process";
 import { useConversation } from "./context";
 import { fullArguments, payload, thinkingOf, type AssistantPayload, type ToolResultPayload } from "./events";
 
@@ -25,6 +25,7 @@ export const CATEGORY_ICON: Record<Category, IconName> = {
   waiting: "clock",
   items: "target",
   memory: "memory",
+  agent: "bot",
   tools: "plug",
 };
 
@@ -41,6 +42,7 @@ const LIVE: Record<Category, () => string> = {
   waiting: () => m.cat_waiting_live(),
   items: () => m.cat_items_live(),
   memory: () => m.cat_memory_live(),
+  agent: () => m.cat_agent_live(),
   tools: () => m.cat_tools_live(),
 };
 const DONE: Record<Category, [lead: () => string, then: () => string, and: () => string]> = {
@@ -55,6 +57,7 @@ const DONE: Record<Category, [lead: () => string, then: () => string, and: () =>
   waiting: [() => m.cat_waiting_done(), () => m.cat_waiting_done_then(), () => m.cat_waiting_done_and()],
   items: [() => m.cat_items_done(), () => m.cat_items_done_then(), () => m.cat_items_done_and()],
   memory: [() => m.cat_memory_done(), () => m.cat_memory_done_then(), () => m.cat_memory_done_and()],
+  agent: [() => m.cat_agent_done(), () => m.cat_agent_done(), () => m.cat_agent_done()],
   tools: [() => m.cat_tools_done(), () => m.cat_tools_done_then(), () => m.cat_tools_done_and()],
 };
 
@@ -66,6 +69,7 @@ const TOOL_TITLE: Record<string, () => string> = {
   edit: () => m.tool_edit(),
   codemode: () => m.tool_codemode(),
   task: () => m.tool_task(),
+  agent_turn: () => m.tool_agent_turn(),
 };
 
 /** 组标题的文字：结束的按类别次数降序取前三（两类用"并"连、三类用逗号、多于三类末尾加"等"），在跑的写当前在跑的那一类。 */
@@ -195,7 +199,7 @@ function NestedCallsList({ calls }: { calls: readonly NestedCallView[] }) {
           <li key={nc.id} className="border-t border-rule px-3.5 py-1.5 pl-7 first:border-t-0">
             <div className="flex items-center gap-2 text-small">
               <Icon name={CATEGORY_ICON[cat]} className="size-3.5 text-faint" />
-              <span className="shrink-0 font-mono text-muted">{label}</span>
+              <span className={cn("font-mono text-muted", detail === nc.tool ? "min-w-0 truncate" : "shrink-0")}>{label}</span>
               {detail !== nc.tool && <span className="min-w-0 flex-1 truncate font-mono text-faint">{detail}</span>}
               <span className="ml-auto shrink-0 text-faint tabular-nums">
                 {running ? (
@@ -249,6 +253,7 @@ function CallCard({ call }: { call: Call }) {
   const command =
     call.name === "bash" ? String(args.command ?? "")
     : isCodemode ? String(args.code ?? args.script ?? "")
+    : call.name === "agent_turn" ? agentOf(args)
     : JSON.stringify(args, null, 2);
   const lines = (preview ?? "").split("\n");
   const meta = [lines.shift()?.replace(/^\[|\]$/g, "")];

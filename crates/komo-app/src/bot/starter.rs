@@ -176,6 +176,7 @@ async fn ask(bots: &Bots, bot: &str, soul: &str) -> Result<String, String> {
         .agent
         .get(bot)
         .and_then(|profile| bots.base.completion_model(&profile.model).ok())
+        .filter(|model| model.driver().is_none())
         .unwrap_or_else(|| snapshot.model.clone());
     let excerpt: String = soul.chars().take(SOUL_EXCERPT_CHARS).collect();
     let request = TurnRequest {

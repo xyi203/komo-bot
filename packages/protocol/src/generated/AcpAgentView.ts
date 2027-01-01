@@ -7,7 +7,11 @@ export type AcpAgentView = { name: string,
 /**
  * 整条启动命令，带参数。
  */
-command: string, description?: string, env: Array<string>, enabled: boolean, 
+command: string, description?: string, env: Array<string>, 
+/**
+ * 放进 Bot 模型菜单的、它自己的模型编号。
+ */
+models: Array<string>, enabled: boolean, 
 /**
  * 在跑 Gateway 的机器上找得到它的命令。
  */

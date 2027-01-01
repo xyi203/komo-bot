@@ -243,6 +243,32 @@ pub struct ModelConfig {
 }
 
 impl ModelConfig {
+    /// `provider` 与 `auth` 的这个取值 = 不是模型接口，是一个外部 agent 来驱动（`docs/acp.md` §6）。
+    pub const ACP: &'static str = "acp";
+
+    /// 由外部 agent 驱动的一项；`model` 空 = 它自己的默认模型。
+    pub fn driven_by(agent: &str, model: &str) -> Self {
+        Self {
+            provider: Self::ACP.into(),
+            base_url: format!("acp://{agent}"),
+            model: model.into(),
+            api_key_env: String::new(),
+            auth: Some(Self::ACP.into()),
+            effort: None,
+            efforts: Some(Vec::new()),
+            timeout_secs: default_timeout_secs(),
+            context_window: None,
+            price: None,
+        }
+    }
+
+    /// 驱动它的外部 agent 的名字；普通模型是 `None`。
+    pub fn driver(&self) -> Option<&str> {
+        (self.provider == Self::ACP)
+            .then(|| self.base_url.strip_prefix("acp://"))
+            .flatten()
+    }
+
     /// 配置里这个 effort 立不立得住。`efforts` 没声明就答 `None`——**不是 `true`**：
     /// 「无法确定时拒绝该显式参数」，由适配器拿自己的能力表来答。
     pub fn declares_effort(&self, effort: &Effort) -> Option<bool> {

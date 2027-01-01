@@ -15,6 +15,7 @@ export type Category =
   | "waiting"
   | "items"
   | "memory"
+  | "agent"
   | "tools";
 
 const TOOL_CATEGORY: Record<string, Category> = {
@@ -25,6 +26,7 @@ const TOOL_CATEGORY: Record<string, Category> = {
   edit: "edit",
   codemode: "code",
   task: "subagents",
+  agent_turn: "agent",
 };
 
 function bashCommandCategory(command: string): Category {
@@ -57,13 +59,20 @@ const DETAIL_FIELDS = [
   "command", "cmd", "queries", "query", "pattern", "url", "uri", "file_path", "path", "target", "action", "status",
 ];
 
-export function callDetail(call: { name: string; args: Record<string, unknown> }): string {
+export function callDetail(call: { name: string; args: Record<string, unknown>; nested?: Call["nested"] }): string {
+  // 外部 agent 的一整轮：参数里是说给它的话，不拿来当标题；在做哪一步更有用
+  if (call.name === "agent_turn") return call.nested?.at(-1)?.tool ?? agentOf(call.args);
   for (const key of DETAIL_FIELDS) {
     const raw = call.args[key];
     const value = Array.isArray(raw) && raw.every((x) => typeof x === "string") ? raw.join(", ") : raw;
     if (typeof value === "string" && value.trim()) return value.replace(/\s+/g, " ").trim();
   }
   return call.name;
+}
+
+/** `agent` 或 `agent/模型`，与模型菜单里的写法一样。 */
+export function agentOf(args: Record<string, unknown>): string {
+  return [args.agent, args.model].filter((part) => typeof part === "string" && part).join("/");
 }
 
 /** 思考的预览：最近一个首行以换行结束的段落的首行。 */

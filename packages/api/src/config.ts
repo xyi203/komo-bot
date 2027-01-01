@@ -121,10 +121,16 @@ export function useMcp(options: { poll?: boolean } = {}) {
 export function useAcpAgents() {
   return useQuery({ queryKey: configKeys.acp, queryFn: fetchAcpAgents, ...fresh });
 }
-/** 改完把回应里的整张表写回缓存。 */
+/** 改完把回应里的整张表写回缓存；开着的 agent 也在 bot 的模型菜单里，那份跟着重取。 */
 function useAcpWrite<T>(write: (input: T) => Promise<AcpAgentsResponse>) {
   const queryClient = useQueryClient();
-  return useMutation({ mutationFn: write, onSuccess: (data) => queryClient.setQueryData(configKeys.acp, data) });
+  return useMutation({
+    mutationFn: write,
+    onSuccess: (data) => {
+      queryClient.setQueryData(configKeys.acp, data);
+      void queryClient.invalidateQueries({ queryKey: keys.models });
+    },
+  });
 }
 export const usePutAcpAgent = () => useAcpWrite(({ name, body }: { name: string; body: AcpAgentRequest }) => putAcpAgent(name, body));
 export const useDeleteAcpAgent = () => useAcpWrite(deleteAcpAgent);

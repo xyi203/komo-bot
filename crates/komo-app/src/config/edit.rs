@@ -737,6 +737,16 @@ pub fn put_agent(
             agent.insert("env", value(env.iter().collect::<Array>()));
         }
     }
+    if let Some(models) = &change.models {
+        if models.iter().any(|model| model.trim().is_empty()) {
+            return Err(EditError::Invalid("模型编号不能是空的".into()));
+        }
+        if models.is_empty() {
+            agent.remove("models");
+        } else if list(agent, "models") != *models {
+            agent.insert("models", value(models.iter().collect::<Array>()));
+        }
+    }
     match change.enabled {
         Some(true) => drop(agent.remove("enabled")),
         Some(false) => drop(agent.insert("enabled", value(false))),

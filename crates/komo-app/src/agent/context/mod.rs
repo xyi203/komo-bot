@@ -16,10 +16,10 @@ use komo_kernel::types::delegate::DelegateContract;
 use komo_kernel::types::tool::ToolNamespace;
 
 pub use prompt::{
-    DEFAULT_SOUL_TEMPLATE, PROJECT_UPDATE_HEAD, PromptFacts, SECTION_BASE, SECTION_MEMORY_FILE,
-    SECTION_PROJECT, SECTION_SERVICES, SECTION_SHARED_MEMORY, SECTION_SKILLS, SECTION_SOUL,
-    SERVICES_UPDATE_HEAD, TASK_MODE_BLOCK, first_run_block, is_soul_empty_or_template,
-    soul_fill_in_block, soul_needs_how_i_work,
+    AGENT_TOOLS, DEFAULT_SOUL_TEMPLATE, PROJECT_UPDATE_HEAD, PromptFacts, SECTION_BASE,
+    SECTION_MEMORY_FILE, SECTION_PROJECT, SECTION_SERVICES, SECTION_SHARED_MEMORY, SECTION_SKILLS,
+    SECTION_SOUL, SERVICES_UPDATE_HEAD, TASK_MODE_BLOCK, agent_base, first_run_block,
+    is_soul_empty_or_template, soul_fill_in_block, soul_needs_how_i_work,
 };
 
 /// 一次装配所需的**全部事实**（`docs/agent.md` §5）。

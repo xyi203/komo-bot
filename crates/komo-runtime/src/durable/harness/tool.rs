@@ -853,6 +853,8 @@ impl ToolTask {
         )?;
         let details = if call.name == "codemode" {
             published.body.as_deref().map(script_progress)
+        } else if set.is_driver(&call.name) {
+            published.body.as_deref().map(|body| body.result.clone())
         } else {
             None
         };

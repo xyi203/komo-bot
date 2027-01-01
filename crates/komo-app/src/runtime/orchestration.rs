@@ -82,7 +82,7 @@ impl OrchestrationHooks for GatewayOrchestration {
                         .model(&app.chats().windows, &config)
                         .map_err(|e| e.to_string())?
                 } else {
-                    agent_env::profile_model(&config, &resolved.profile)
+                    agent_env::worker_model(&config, &resolved.profile)
                 }
             }
         };

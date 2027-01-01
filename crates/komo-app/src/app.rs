@@ -70,6 +70,8 @@ pub struct App {
     pub mcp: Arc<komo_tools::mcp::McpHub>,
     /// 每轮改了哪些文件：只活在进程里，不是事实来源。
     pub changes: crate::runtime::changes::ChangeRecorder,
+    /// 外部 agent 驱动对话时，它这一轮里能用的 Komo 工具（`docs/acp.md` §6）。
+    pub desk: crate::runtime::driver::desk::Desk,
     /// 测试用：注入了脚本模型替身时打开（跳过工具过滤的额外约束）。
     #[cfg(any(test, feature = "test-support"))]
     scripted_tools: std::sync::atomic::AtomicBool,
@@ -334,6 +336,7 @@ impl App {
                 probe_windows,
                 mcp,
                 changes,
+                desk: Default::default(),
                 #[cfg(any(test, feature = "test-support"))]
                 scripted_tools: std::sync::atomic::AtomicBool::new(false),
             }
@@ -504,7 +507,7 @@ impl App {
             let Some(config) = model.completion() else {
                 continue;
             };
-            if config.context_window.is_some() {
+            if config.context_window.is_some() || config.driver().is_some() {
                 continue;
             }
             let key = crate::chat::agent_env::windows::key_of(config);

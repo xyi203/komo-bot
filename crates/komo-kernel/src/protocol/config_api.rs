@@ -618,6 +618,8 @@ pub struct AcpAgentView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub env: Vec<String>,
+    /// 放进 Bot 模型菜单的、它自己的模型编号。
+    pub models: Vec<String>,
     pub enabled: bool,
     /// 在跑 Gateway 的机器上找得到它的命令。
     pub installed: bool,
@@ -641,6 +643,8 @@ pub struct AcpAgentRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
 }
 
@@ -651,6 +655,9 @@ pub struct AcpAgentRequest {
 pub struct AcpCheckResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// 它报的模型编号；不报的是空的。
+    #[serde(default)]
+    pub models: Vec<String>,
 }
 
 /// `GET /v1/skills`：每个 skill 一行（搜索路径顺序，同名被盖住的不列）。

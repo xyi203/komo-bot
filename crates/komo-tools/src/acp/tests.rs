@@ -55,6 +55,7 @@ impl World {
             session: session.map(str::to_owned),
             prompt: prompt.into(),
             timeout: Duration::from_secs(self.seconds),
+            setup: Setup::default(),
         }
     }
 
@@ -143,7 +144,63 @@ async fn a_later_turn_goes_on_with_the_same_session() {
         assert!(world.file("agent.log").contains(method));
     }
     let error = World::new(&[]).say(Some("s9"), "say x").await.unwrap_err();
-    assert!(matches!(&error, AcpError::NotStarted(m) if m.contains("no such session")));
+    assert!(matches!(&error, AcpError::SessionLost(m) if m.contains("no such session")));
+}
+
+#[tokio::test]
+async fn a_turn_brings_its_persona_tools_and_model() {
+    let setup = Setup {
+        system: Some("you are komo".into()),
+        model: Some("large".into()),
+        server: Some(Server {
+            name: "komo".into(),
+            url: "http://127.0.0.1:1/mcp".into(),
+            token: "secret".into(),
+        }),
+    };
+    for (flag, chosen) in [
+        ("--agy", "session/set_model"),
+        ("--settings", "session/set_config_option"),
+    ] {
+        let world = World::new(&[flag]);
+        let speak = async |session: Option<&str>, setup: &Setup| {
+            let mut turn = world.turn(session, "say hi");
+            turn.setup = setup.clone();
+            let mut sink = writer(&context(world.dir.path()));
+            run_turn(&world.launch, &turn, &world.gate, &mut sink).await
+        };
+        speak(None, &setup).await.unwrap();
+        speak(Some("s1"), &setup).await.unwrap();
+        let log = world.file("agent.log");
+        assert_eq!(log.matches(chosen).count(), 2, "每次都要重新选：{log}");
+        let agy = flag == "--agy";
+        assert_eq!(
+            log.matches("Bearer secret").count(),
+            if agy { 2 } else { 0 }
+        );
+        assert_eq!(
+            log.matches(r#""append":"you are komo""#).count(),
+            if agy { 2 } else { 0 }
+        );
+        let written = log.matches("you are komo\\n\\n---").count();
+        assert_eq!(
+            written,
+            if agy { 0 } else { 1 },
+            "不会接的写在第一句话前面：{log}"
+        );
+
+        let unknown = Setup {
+            model: Some("huge".into()),
+            ..Setup::default()
+        };
+        let error = speak(None, &unknown).await.unwrap_err();
+        assert!(
+            matches!(&error, AcpError::NotStarted(m) if m.contains("没有 huge")),
+            "{error}"
+        );
+        let models = check(&world.launch, world.dir.path()).await.unwrap();
+        assert_eq!(models, ["small", "large"]);
+    }
 }
 
 #[tokio::test]

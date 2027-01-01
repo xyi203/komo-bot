@@ -5,7 +5,6 @@ import { useState } from "react";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { IconButton } from "@/components/ui/icon-button";
 import { appName } from "@/features/settings/app-tools";
 import { issueText } from "@/features/settings/mcp-issue";
 import { AppState } from "@/features/settings/sections/app-page";
@@ -13,7 +12,7 @@ import { openSettings } from "@/features/settings/store";
 import { useMcpLogin } from "@/features/settings/use-mcp-login";
 import { errorReason, errorText } from "@/lib/errors";
 import { m } from "@/paraglide/messages.js";
-import { DeskAction, DeskGroup, DeskIcon, deskLink, DeskRow } from "./desktop-parts";
+import { DeskAction, DeskGroup, DeskIcon, deskLink, DeskRemove, DeskRow } from "./desktop-parts";
 import { useSaveBot } from "./use-save-bot";
 
 /**
@@ -88,7 +87,6 @@ export function OwnApps({ detail }: { detail: BotDetail }) {
 }
 
 function OwnApp({ server, busy, waiting, link, onSignIn, onRemove }: { server: McpServerView; busy: boolean; waiting: boolean; link?: string; onSignIn: () => void; onRemove: () => void }) {
-  const [sure, setSure] = useState(false);
   const name = appName(server.app ?? server.name);
   return (
     <DeskRow
@@ -116,23 +114,7 @@ function OwnApp({ server, busy, waiting, link, onSignIn, onRemove }: { server: M
           {m.mcp_login()}
         </Button>
       )}
-      <DropdownMenu onOpenChange={() => setSure(false)}>
-        <DropdownMenuTrigger asChild>
-          <IconButton name="more" size="sm" label={m.bot_app_actions({ name })} disabled={busy} className="shrink-0 text-muted" />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-44">
-          <DropdownMenuItem
-            danger
-            onSelect={(event) => {
-              if (sure) return onRemove();
-              event.preventDefault();
-              setSure(true);
-            }}
-          >
-            {sure ? m.app_disconnect_confirm() : m.app_disconnect()}
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <DeskRemove label={m.bot_app_actions({ name })} action={m.app_disconnect()} confirm={m.app_disconnect_confirm()} disabled={busy} onRemove={onRemove} />
     </DeskRow>
   );
 }

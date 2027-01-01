@@ -45,11 +45,11 @@ use super::{
     TaskListResponse, ToolPermissionRequest, UploadAttachmentResponse,
 };
 use super::{
-    BotActivity, BotCreateRequest, BotDetail, BotListResponse, BotMemoryEdit, BotUpdateRequest,
-    DocumentChange, DocumentListResponse, DocumentPutRequest, DocumentRestoreRequest,
-    DocumentRevisionView, DocumentRevisionsResponse, DocumentSummary, DocumentView,
-    LookAroundSetRequest, MemoryChangesResponse, MemoryLineChange, RunMemoryChanges,
-    TidyUpSetRequest,
+    BotActivity, BotCreateRequest, BotDetail, BotListResponse, BotMemoryEdit,
+    BotReferencesResponse, BotSkillPutRequest, BotSkillsResponse, BotUpdateRequest, DocumentChange,
+    DocumentListResponse, DocumentPutRequest, DocumentRestoreRequest, DocumentRevisionView,
+    DocumentRevisionsResponse, DocumentSummary, DocumentView, LookAroundSetRequest,
+    MemoryChangesResponse, MemoryLineChange, RunMemoryChanges, TidyUpSetRequest,
 };
 use super::{BotGreeting, BotTemplateListResponse};
 
@@ -124,6 +124,9 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(super::PermissionsResponse::export_all(&cfg))?;
     each(BotCreateRequest::export_all(&cfg))?;
     each(BotUpdateRequest::export_all(&cfg))?;
+    each(BotSkillsResponse::export_all(&cfg))?;
+    each(BotSkillPutRequest::export_all(&cfg))?;
+    each(BotReferencesResponse::export_all(&cfg))?;
     each(BotDetail::export_all(&cfg))?;
     each(BotMemoryEdit::export_all(&cfg))?;
     each(DocumentView::export_all(&cfg))?;

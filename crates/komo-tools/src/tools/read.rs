@@ -518,19 +518,27 @@ fn virtual_text(uri: &ResourceUri, ctx: &ToolContext) -> Result<String, ToolErro
     }
 }
 
-/// SKILL.md frontmatter 里的 description（单行），没有就空；200 字封顶。
+/// SKILL.md frontmatter 里的 description（单行，或 `>` / `|` 起头的块标量折成一行），没有就空；200 字封顶。
 fn skill_summary(text: &str) -> String {
     let mut lines = text.lines();
     if lines.next().map(str::trim) != Some("---") {
         return String::new();
     }
-    for line in lines {
+    while let Some(line) = lines.next() {
         let line = line.trim();
         if line == "---" {
             break;
         }
         if let Some(value) = line.strip_prefix("description:") {
             let value = value.trim().trim_matches('"').trim_matches('\'');
+            let block = matches!(value, ">" | ">-" | ">+" | "|" | "|-" | "|+").then(|| {
+                lines
+                    .take_while(|line| line.trim().is_empty() || line.starts_with([' ', '\t']))
+                    .flat_map(str::split_whitespace)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            });
+            let value = block.as_deref().unwrap_or(value);
             let mut summary: String = value.chars().take(200).collect();
             if value.chars().count() > 200 {
                 summary.push('…');
@@ -721,6 +729,21 @@ mod tests {
             ctx.mounts = self.mounts();
             ctx
         }
+    }
+
+    #[test]
+    fn a_block_description_is_listed_as_one_line() {
+        let of = |description: &str| {
+            skill_summary(&format!(
+                "---\nname: x\ndescription: {description}\n---\n正文\n"
+            ))
+        };
+        assert_eq!(of("\"审代码时用\""), "审代码时用");
+        assert_eq!(
+            of(">\n  查日志、\n  看报警\nplatforms: [linux]"),
+            "查日志、 看报警"
+        );
+        assert_eq!(of("|-\n  写周报: 每周五"), "写周报: 每周五");
     }
 
     /// 图片不当文本读：整张交给执行器，正文只说它是什么；太大的直接失败并给出办法。

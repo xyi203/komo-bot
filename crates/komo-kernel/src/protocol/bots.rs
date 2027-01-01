@@ -358,3 +358,47 @@ pub struct BotActivity {
     #[cfg_attr(feature = "ts", ts(optional))]
     pub archived: Option<u32>,
 }
+
+/// `GET /v1/bots/{id}/skills`：这个 bot 自己的技能（共用的在 `GET /v1/skills`），按名字排。写和删也回它。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct BotSkillsResponse {
+    pub skills: Vec<BotSkill>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct BotSkill {
+    pub name: String,
+    /// 什么时候用，一行。
+    pub description: String,
+    /// 怎么做：`SKILL.md` 去掉 frontmatter 的正文。
+    pub body: String,
+}
+
+/// `PUT /v1/bots/{id}/skills/{name}`
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct BotSkillPutRequest {
+    pub description: String,
+    pub body: String,
+    /// 新建：同名的已经有了回 409，不覆盖。
+    pub create: bool,
+}
+
+/// `GET /v1/bots/{id}/references`：用户给这个 bot 的参考资料，按名字排。上传和删也回它。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct BotReferencesResponse {
+    pub files: Vec<BotReference>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct BotReference {
+    pub name: String,
+    /// 字节数。
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub size: u64,
+}

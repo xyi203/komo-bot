@@ -349,6 +349,41 @@ async fn a_firing_preloads_the_skills_its_job_names() {
     gw.stop().await;
 }
 
+/// 同名时预载这个 bot 自己的那份。
+#[tokio::test]
+async fn a_firing_preloads_the_bots_own_skill_first() {
+    let home = Home::new();
+    let shared = home.path().join("skills/digest/SKILL.md");
+    std::fs::create_dir_all(shared.parent().unwrap()).unwrap();
+    std::fs::write(
+        &shared,
+        "---\nname: digest\ndescription: x\n---\n共用步骤\n",
+    )
+    .unwrap();
+    let gw = home
+        .start(FakeLlm::always(vec![text_round(1, "整理好了")]))
+        .await;
+    let bot = gw.state().snapshot().agent.default_bot.clone();
+    let skill = serde_json::json!({ "description": "x", "body": "自己的步骤", "create": true });
+    let path = format!("/v1/bots/{bot}/skills/digest");
+    let (code, text) = gw.request(reqwest::Method::PUT, &path, Some(skill)).await;
+    assert_eq!(code, 200, "{text}");
+    let mut body = daily();
+    body["skills"] = serde_json::json!(["digest"]);
+    let job = gw.add_job(body).await;
+    gw.make_due(&job.id).await;
+    let fired = gw.tick().await.fired[0].clone();
+    gw.wait_state(&fired.run, |s| s.is_terminal(), "终态").await;
+    let (_, text) = gw
+        .get(&format!("/v1/sessions/{}/tree", fired.session))
+        .await;
+    assert!(
+        text.contains("自己的步骤") && !text.contains("共用步骤"),
+        "{text}"
+    );
+    gw.stop().await;
+}
+
 /// 写了却找不到的 skill：这一槽记成 `error`、说出名字，不悄悄不带。
 #[tokio::test]
 async fn a_missing_preloaded_skill_fails_the_firing_by_name() {

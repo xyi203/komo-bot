@@ -4,7 +4,10 @@ import type {
   BotDetail,
   BotListResponse,
   BotMessagesResponse,
+  BotReferencesResponse,
   BotRow,
+  BotSkillPutRequest,
+  BotSkillsResponse,
   BotUpdateRequest,
   DocumentPutRequest,
   DocumentView,
@@ -14,7 +17,7 @@ import type {
 } from "@komo/protocol";
 import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { boot, firstScreen } from "./first-screen";
-import { del, get, post, put } from "./http";
+import { del, get, post, put, request } from "./http";
 import { globalLive } from "./global-stream";
 import { keys } from "./keys";
 import { withDisplayName } from "./bot-name";
@@ -92,6 +95,35 @@ export function useBotRules(id: string) {
 
 export async function putBotRules(queryClient: QueryClient, id: string, body: DocumentPutRequest) {
   queryClient.setQueryData(keys.botRules(id), await put<DocumentView>(rulesPath(id), body));
+}
+
+const skillPath = (id: string, name = "") => `/v1/bots/${enc(id)}/skills${name && `/${enc(name)}`}`;
+const referencePath = (id: string, name = "") => `/v1/bots/${enc(id)}/references${name && `/${enc(name)}`}`;
+
+/** 只给这个 bot 的技能（共用的是 `useSkills`）。 */
+export function useBotSkills(id: string) {
+  return useQuery({ queryKey: keys.botSkills(id), queryFn: () => get<BotSkillsResponse>(skillPath(id)), retry: false });
+}
+
+export async function putBotSkill(queryClient: QueryClient, id: string, name: string, body: BotSkillPutRequest) {
+  queryClient.setQueryData(keys.botSkills(id), await put<BotSkillsResponse>(skillPath(id, name), body));
+}
+
+export async function deleteBotSkill(queryClient: QueryClient, id: string, name: string) {
+  queryClient.setQueryData(keys.botSkills(id), await del<BotSkillsResponse>(skillPath(id, name)));
+}
+
+/** 用户给这个 bot 的参考资料。 */
+export function useBotReferences(id: string) {
+  return useQuery({ queryKey: keys.botReferences(id), queryFn: () => get<BotReferencesResponse>(referencePath(id)), retry: false });
+}
+
+export async function putBotReference(queryClient: QueryClient, id: string, file: File) {
+  queryClient.setQueryData(keys.botReferences(id), await request<BotReferencesResponse>("PUT", referencePath(id, file.name), { raw: file }));
+}
+
+export async function deleteBotReference(queryClient: QueryClient, id: string, name: string) {
+  queryClient.setQueryData(keys.botReferences(id), await del<BotReferencesResponse>(referencePath(id, name)));
 }
 
 /** 活动面板里归这个 bot 的几块；有在跑的 worker 时 5 秒一次，否则 15 秒。 */

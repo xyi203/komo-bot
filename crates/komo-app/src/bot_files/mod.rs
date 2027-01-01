@@ -17,6 +17,7 @@
 //! `MEMORY.md` 的行操作（加、换、忘）都走 [`BotFiles::apply_lines`]：一次调用多行全成或全不成，
 //! 结果超上限（bot 4 KB、共享 2 KB）且比原来大就拒绝，`· until: YYYY-MM-DD` 过了的行由 [`BotFiles::expire`] 移进 archive。
 
+pub mod own;
 pub mod tidy;
 
 #[cfg(test)]

@@ -132,6 +132,7 @@ pub(crate) fn build(
     if let Err(error) = std::fs::create_dir_all(&bot_dir_path) {
         tracing::warn!(%error, dir = %bot_dir_path.display(), "建不了 {{bot_dir}}");
     }
+    let own_skills = crate::bot_files::own::skills_dir(&bot_dir_path);
     let roots = run_roots(
         Some(sessions_dir),
         session,
@@ -145,8 +146,9 @@ pub(crate) fn build(
     let mounts = ResourceMounts {
         inherited: Default::default(),
         session_root: Some(paths::real_root(session_paths.root())),
-        skill_dirs: skill_dirs
-            .iter()
+        // 它自己的在最前：同名时用自己的。`skills_off` 只管共用的那份
+        skill_dirs: std::iter::once(&own_skills)
+            .chain(&skill_dirs)
             .filter(|dir| dir.is_dir())
             .map(|dir| paths::real_root(dir))
             .collect(),

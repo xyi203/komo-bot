@@ -1,6 +1,9 @@
 import type { BotDetail } from "@komo/protocol";
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { Icon, type IconName } from "@/components/icon";
+import { DialogClose, DialogTitle } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { IconButton } from "@/components/ui/icon-button";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { ABOUT_MAX, BotAbout } from "./bot-about";
@@ -123,3 +126,46 @@ export function ModeGroup({ detail }: { detail: BotDetail }) {
     </DeskGroup>
   );
 }
+
+/** 行右边的「⋯」，只有一项删除类的动作，点两次才做。 */
+export function DeskRemove({ label, action, confirm, disabled, onRemove }: { label: string; action: string; confirm: string; disabled: boolean; onRemove: () => void }) {
+  const [sure, setSure] = useState(false);
+  return (
+    <DropdownMenu onOpenChange={() => setSure(false)}>
+      <DropdownMenuTrigger asChild>
+        <IconButton name="more" size="sm" label={label} disabled={disabled} className="shrink-0 text-muted" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-44">
+        <DropdownMenuItem
+          danger
+          onSelect={(event) => {
+            if (sure) return onRemove();
+            event.preventDefault();
+            setSure(true);
+          }}
+        >
+          {sure ? confirm : action}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** 弹窗顶上：标题和关闭。 */
+export function DeskDialogHead({ title }: { title: string }) {
+  return (
+    <div className="flex items-center justify-between">
+      <DialogTitle className="m-0 text-section-title font-semibold">{title}</DialogTitle>
+      <DialogClose asChild>
+        <IconButton name="x" label={m.close()} />
+      </DialogClose>
+    </div>
+  );
+}
+
+/** 空的一节，卡里居中一句话。 */
+export const deskNone = "flex min-h-14 items-center justify-center text-body text-faint";
+
+/** 弹窗里写长文字的框。 */
+export const deskTextarea =
+  "block w-full resize-none rounded-card bg-surface px-3.5 py-3 text-body leading-5.5 text-text shadow-ring-control outline-none focus:shadow-[0_0_0_2px_var(--color-primary)]";

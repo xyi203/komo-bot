@@ -1,15 +1,24 @@
-//! `tools.memory`：查以前的事，改 bot 自己的文档。
+//! `tools.memory`：查以前的事，改 bot 自己的文档，往它的资料库里放东西。
+
+use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use komo_kernel::protocol::http::{
-    CommandReply, MemoryEditOp, MemoryEditRequest, MemoryLineOp, MemoryReadRequest,
+    CommandReply, ErrorCode, MemoryEditOp, MemoryEditRequest, MemoryLineOp, MemoryReadRequest,
     MemoryRecallHit, MemoryRecallRequest, SessionSearchHit, SessionSearchQuery,
 };
+use komo_kernel::protocol::library::LibraryItem;
 use komo_kernel::types::memory::MEMORY_QUERY_MARKER;
+use komo_kernel::types::tool::ToolError;
+use komo_store::DeliveryOutcome;
+use komo_tools::jail::root_of;
+use komo_tools::tools::paths::{real_root, resolve};
+use komo_tools::tools::protect::Protected;
 use serde::{Deserialize, Serialize};
 
 use super::{Action, Call, Effect, text};
 use crate::error::{OperationError, OperationResult};
+use crate::library::Source;
 use crate::memory::{docs, ops};
 
 #[derive(Serialize, Deserialize)]
@@ -46,7 +55,26 @@ pub(super) enum Memory {
         topic: String,
         text: String,
     },
+    Deliver {
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        url: Option<String>,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        id: Option<String>,
+    },
+    Library {
+        #[serde(default)]
+        query: Option<String>,
+        #[serde(default)]
+        limit: Option<u32>,
+    },
 }
+
+/// `library` 没写 `limit` 时最多列几条。
+const LISTED: usize = 30;
 
 /// `read` / `write` 的主题名里，指 `SOUL.md` 与 `memory/archive.md` 的两个。
 const SOUL: &str = "soul";
@@ -55,19 +83,22 @@ const ARCHIVE: &str = "archive";
 #[async_trait]
 impl Action for Memory {
     const NAME: &'static str = "memory";
-    const DESCRIPTION: &'static str = "查以前的事，改你自己的记忆和身份说明。\n\
+    const DESCRIPTION: &'static str = "查以前的事，改你自己的记忆和身份说明，把正式交付的东西放进你的资料库。\n\
         - recall { query }：按一句话查长期记忆\n\
         - search { query }：在以前的对话里找关键词，给出会话编号和片段\n\
         - read {}：MEMORY.md 和主题列表；{ topic } 读一份主题，archive 是移走的旧行；{ session, query?, from? } 读那次对话的原文\n\
         - edit { ops: [{ add: \"一行\" }, { replace: [\"原文\", \"新的一行\"] }, { forget: \"原文\" }], shared? }：改 MEMORY.md，全成或全不成\n\
-        - write { topic, text }：整份写一份主题；topic 是 soul 时换掉你的身份说明 SOUL.md";
+        - write { topic, text }：整份写一份主题；topic 是 soul 时换掉你的身份说明 SOUL.md\n\
+        - deliver { path | url, title?, id? }：把做好的一个文件或网页链接放进你的资料库，用户在那里看。只放用户要的成品，和用户说「存起来」的；\
+          代码改动、日志、草稿不放，拿不准就不放。文件会复制一份；改过以后同一个 path 再放一次就是新的一版，换了 path 就带上原来的 id。网页要是一个不依赖旁边文件的 .html\n\
+        - library { query?, limit? }：列出或按标题、文件名、网址查你资料库里的东西，给出文件在哪，用 read 看";
 
     fn parameters() -> serde_json::Value {
         serde_json::json!({
             "type": "object",
             "properties": {
-                "action": { "type": "string", "enum": ["recall", "search", "read", "edit", "write"] },
-                "query": { "type": "string", "description": "recall：一句话；search：关键词，空格分开的要同时出现；read 会话时从最近一处命中开始" },
+                "action": { "type": "string", "enum": ["recall", "search", "read", "edit", "write", "deliver", "library"] },
+                "query": { "type": "string", "description": "recall：一句话；search：关键词，空格分开的要同时出现；read 会话时从最近一处命中开始；library：标题、文件名或网址里的一段" },
                 "limit": { "type": "integer", "minimum": 1, "description": "最多几条" },
                 "topic": { "type": "string", "description": "主题名，一个词；read 还认 archive，write 还认 soul" },
                 "text": { "type": "string", "description": "write 的整份正文" },
@@ -86,6 +117,10 @@ impl Action for Memory {
                 },
                 "shared": { "type": "boolean", "description": "关于用户本人、所有 bot 共用的那份记忆" },
                 "session": { "type": "string", "description": "search 给出的会话编号" },
+                "path": { "type": "string", "description": "deliver 的文件" },
+                "url": { "type": "string", "description": "deliver 的网页链接" },
+                "title": { "type": "string", "description": "资料库里显示的标题，像文件标题那样写；不写用文件名或网址" },
+                "id": { "type": "string", "description": "deliver：更新资料库里的这一条" },
                 "from": { "type": "integer", "minimum": 1, "description": "从第几条消息读起" }
             },
             "required": ["action"],
@@ -95,7 +130,12 @@ impl Action for Memory {
 
     fn effect(&self) -> Effect {
         match self {
-            Memory::Recall { .. } | Memory::Search { .. } | Memory::Read { .. } => Effect::Read,
+            Memory::Recall { .. }
+            | Memory::Search { .. }
+            | Memory::Read { .. }
+            | Memory::Library { .. } => Effect::Read,
+            // 内容没变就不算新的一版，重跑一遍结果一样。
+            Memory::Deliver { .. } => Effect::Keyed,
             Memory::Edit { .. } | Memory::Write { .. } => Effect::Write,
         }
     }
@@ -196,8 +236,99 @@ impl Action for Memory {
                 };
                 text(docs::edit(memories, request).await?)
             }
+            Memory::Deliver {
+                path,
+                url,
+                title,
+                id,
+            } => {
+                let source = match (path, url) {
+                    (Some(path), None) => Source::File(readable(&path, call)?),
+                    (None, Some(url)) => Source::Link(url),
+                    _ => return Err(OperationError::invalid("path 和 url 给一个")),
+                };
+                let (item, outcome) = call
+                    .app
+                    .library()
+                    .deliver(&call.who.session, source, title, id)
+                    .await?;
+                let did = match outcome {
+                    DeliveryOutcome::Added => "已放进资料库",
+                    DeliveryOutcome::Updated => "已更新资料库里的这一条",
+                    DeliveryOutcome::Unchanged => "资料库里已经是这一份，没有变化",
+                };
+                CommandReply {
+                    text: format!("{did}：{}", shelved(&item, None)),
+                    handle: Some(item.id),
+                }
+            }
+            Memory::Library { query, limit } => {
+                let found = call
+                    .app
+                    .library()
+                    .own(&call.who.session, query.as_deref())
+                    .await?;
+                if found.is_empty() {
+                    return Ok(text("你的资料库里没有这样的东西"));
+                }
+                let most = limit.map_or(LISTED, |limit| limit as usize);
+                let mut lines: Vec<String> = found
+                    .iter()
+                    .take(most)
+                    .map(|(item, path)| shelved(item, path.as_deref()))
+                    .collect();
+                if found.len() > most {
+                    lines.push(format!("还有 {} 条没列", found.len() - most));
+                }
+                text(lines.join("\n"))
+            }
         })
     }
+}
+
+/// 不收 komo 的状态文件（会话自己的产物除外），也不按路径读写代码的任务的副本（`docs/sandbox.md` §2）。
+fn readable(path: &str, call: &Call) -> OperationResult<PathBuf> {
+    let denied =
+        |error: ToolError| OperationError::new(ErrorCode::Denied, format!("没有放进去：{error}"));
+    let app = &call.app;
+    let named = call.ctx.cwd.join(path.trim());
+    let path = resolve(path.trim(), &call.ctx.cwd).map_err(denied)?;
+    let tasks = &app.snapshot().start_only.data_dir;
+    if root_of(tasks, &named).is_some() || root_of(tasks, &path).is_some() {
+        return Err(OperationError::new(
+            ErrorCode::Denied,
+            "没有放进去：这是写代码的任务的副本，先把分支取回来，再放取回来的文件",
+        ));
+    }
+    let own = call.ctx.mounts.session_root.as_deref().map(real_root);
+    if !own.is_some_and(|root| path.starts_with(root)) {
+        let protected = Protected::new(crate::protected_paths(&app.snapshot(), &app.home));
+        if protected.denies(&path) {
+            return Err(OperationError::new(
+                ErrorCode::Denied,
+                format!("没有放进去：{} 是 komo 自己的状态", path.display()),
+            ));
+        }
+    }
+    Ok(path)
+}
+
+fn shelved(item: &LibraryItem, path: Option<&Path>) -> String {
+    let mut out = format!("{} · {}", item.id, item.title);
+    if item.version > 1 {
+        out.push_str(&format!(" · 第 {} 版", item.version));
+    }
+    out.push_str(&format!(" · {}", super::stamp(item.updated_at)));
+    if item.starred {
+        out.push_str(" · 用户加了星标");
+    }
+    if let Some(at) = path
+        .map(|path| path.display().to_string())
+        .or(item.url.clone())
+    {
+        out.push_str(&format!("\n  {at}"));
+    }
+    out
 }
 
 fn recalled(hit: &MemoryRecallHit) -> String {

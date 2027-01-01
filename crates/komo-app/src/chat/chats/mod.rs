@@ -103,15 +103,22 @@ impl DurableCore {
     }
 
     /// 定时触发的会话的结果与提问投到哪（P16、P22）：它的目标绑定了一段**活着的**支线就是那段支线，
-    /// 否则（没绑定、支线已归档 / 删除、目标读不到）主对话。
+    /// 否则（没绑定、支线已归档 / 删除、目标读不到）这个定时所属 bot 的主对话。
     pub async fn cron_route(&self, cron_session: &SessionRecord) -> Result<Route, SessionError> {
-        let Some(goal) = self.cron_item(cron_session).await else {
+        if let Some(goal) = self.cron_item(cron_session).await
+            && let Some(chat) = self.bound_chat(&goal).await?
+        {
+            return Ok(Route::Chat(Box::new(chat)));
+        }
+        let (Some(base), Some(agent)) = (self.base(), cron_session.agent.as_deref()) else {
             return Ok(Route::Main);
         };
-        Ok(match self.bound_chat(&goal).await? {
-            Some(chat) => Route::Chat(Box::new(chat)),
-            None => Route::Main,
-        })
+        let config = base.snapshot();
+        // `Route::Main` 是默认 bot 的主对话；已经删掉的 bot 也落到那里。
+        if agent == config.agent.default_bot || config.agent.get(agent).is_none() {
+            return Ok(Route::Main);
+        }
+        Ok(Route::Chat(Box::new(self.main_session(agent).await?.0)))
     }
 
     /// 定时触发的会话关联的 Item（`cron:{job id}` → 那个定时的 `item`）。这也是「定时触发的运行带着 Item

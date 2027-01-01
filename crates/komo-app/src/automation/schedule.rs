@@ -71,6 +71,7 @@ pub fn build_job(
                 once: false,
                 until: None,
                 wake: None,
+                bot: None,
             }
         }
     };

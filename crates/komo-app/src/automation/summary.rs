@@ -80,13 +80,14 @@ pub(crate) async fn wake_summary(
     })
 }
 
-/// 全部 automation 的清单行：一次性的、重复的、内置的（Tidy-up），每行带上归属的 bot（[`owner`]）。
+/// 全部 automation 的清单行：一次性的、重复的、内置的（Tidy-up），每行带上归属的 bot。
 /// `all` 带上已触发、已取消、已结束的。HTTP 的 `GET /v1/automations` 与 bot 活动面板（[`super::bots`]）共用。
 pub(crate) async fn summaries(
     automations: &Automations,
     all: bool,
 ) -> OperationResult<Vec<AutomationSummary>> {
     let core = automations.base.core()?;
+    let snapshot = automations.base.snapshot();
     let mut summaries = Vec::new();
     for record in automation::list(&*core.storage)
         .await
@@ -109,31 +110,25 @@ pub(crate) async fn summaries(
                     .and_then(|conversation| conversation.session)
                     .map(SessionId::from_raw);
             }
+            if summary.session.is_none() {
+                summary.bot = Some(super::cron::bot_of_job(&snapshot, &job));
+            }
             summaries.push(summary);
         }
     }
     summaries.extend(tidy_up::listed(automations).into_iter().map(tidy_summary));
-    let default = automations.base.snapshot().agent.default_bot.clone();
+    let default = &snapshot.agent.default_bot;
     for summary in &mut summaries {
-        summary.bot = Some(owner(core, summary, &default).await);
+        if summary.bot.is_none() {
+            summary.bot = Some(owner(core, summary, default).await);
+        }
     }
     Ok(summaries)
 }
 
-/// 一条 automation 归哪个 bot：Tidy-up 与主动看看按 id 里的 Agent；有登记会话的（一次性唤醒、条件等待）看那段
-/// 会话；其余重复的记在默认 bot 名下（它们触发出来的会话也归默认 bot，见 `cron::new_session`）。
-/// 这是归属的唯一回答处：清单行的 `bot` 与 bot 活动面板都用它。
-pub(crate) async fn owner(
-    core: &DurableCore,
-    summary: &AutomationSummary,
-    default: &str,
-) -> String {
-    if let Some(agent) = summary.id.strip_prefix("tidy-up:") {
-        return agent.to_owned();
-    }
-    if let Some(agent) = crate::builtin_jobs::agent_of_look_around_job(&summary.id) {
-        return agent.to_owned();
-    }
+/// 叫醒某段会话的（一次性唤醒、条件等待）归那段会话的 bot，会话没了的归默认 bot。
+/// 另起会话的归谁见 [`super::cron::bot_of_job`]，Tidy-up 的清单行自己带着。
+async fn owner(core: &DurableCore, summary: &AutomationSummary, default: &str) -> String {
     if let Some(session) = &summary.session
         && let Ok(Some(record)) = core.storage.session(session.as_str()).await
     {

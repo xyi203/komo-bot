@@ -40,6 +40,7 @@ const LAYERS: &[(&str, u8)] = &[
     // 1..7：业务层，自下而上
     ("chat", 1),
     ("worker", 2),
+    ("library", 2),
     ("automation", 3),
     ("memory", 4),
     ("item", 5),

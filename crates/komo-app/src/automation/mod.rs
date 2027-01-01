@@ -331,6 +331,9 @@ impl Automations {
                 ..ScheduleSpec::default()
             },
         )?;
+        if let Some(identity) = &request.caller {
+            job.bot = Some(caller_bot(&self.base, identity).await?);
+        }
         if request.once || until.is_some() {
             job.once = request.once;
             job.until = until;
@@ -743,8 +746,8 @@ async fn precheck_stays_in_sandbox(
             Err(OperationError::new(
                 ErrorCode::Denied,
                 format!(
-                    "{} 在受限沙箱里，不能登记 --precheck：预检命令由默认 bot 在沙箱外执行。去掉它，\
-                     或请用户在终端里登记",
+                    "{} 在受限沙箱里，不能登记 --precheck：它被删掉以后，预检命令会改由默认 bot 在沙箱外执行。\
+                     去掉它，或请用户在终端里登记",
                     profile.name
                 ),
             ))
@@ -753,7 +756,7 @@ async fn precheck_stays_in_sandbox(
     }
 }
 
-/// `bot` 登记的预检由 `default_bot` 执行，会不会因此跑出它自己的沙箱。
+/// `bot` 删掉以后预检改由 `default_bot` 执行（`cron::bot_of_job`），会不会因此跑出它自己的沙箱。
 fn leaves_sandbox(bot: &str, sandbox: SandboxMode, default_bot: &str) -> bool {
     bot != default_bot && sandbox != SandboxMode::Full
 }
@@ -776,6 +779,16 @@ async fn resolve_caller(
         conversation: session.current_branch,
         run,
     })
+}
+
+/// 调用方是哪个 bot；worker 算派它的那个。
+async fn caller_bot(base: &Base, identity: &CallerIdentity) -> OperationResult<String> {
+    let core = base.core()?;
+    let session = core.session(identity.session.as_str()).await?;
+    let snapshot = base.snapshot();
+    let resolved =
+        agent_env::resolve(base, &*core.storage, session.current_branch, &snapshot).await;
+    Ok(resolved.map_err(internal)?.agent_id)
 }
 
 async fn refuse_if_bot_turn(

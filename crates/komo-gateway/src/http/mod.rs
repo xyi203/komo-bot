@@ -19,6 +19,7 @@ pub mod error;
 pub mod first_screen;
 pub mod idempotency;
 pub mod items;
+pub mod library;
 pub mod mcp;
 pub mod memory;
 pub mod push;
@@ -180,6 +181,9 @@ fn shared_routes() -> Router<Api> {
         .route("/v1/bots/{id}/memory", post(documents::bot_memory))
         .route("/v1/bots/{id}/greeting", get(bots::greeting))
         .route("/v1/bot-templates", get(bots::templates))
+        .route("/v1/library", get(library::list))
+        .route("/v1/library/{id}", put(library::update))
+        .route("/v1/library/{id}/file", get(library::file))
         .route("/v1/shared/documents", get(documents::shared_list))
         .route(
             "/v1/shared/documents/{*path}",

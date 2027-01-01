@@ -25,6 +25,7 @@ use crate::chat::Chats;
 use crate::events::{EventHub, SharedHub};
 use crate::item::Items;
 use crate::item_manager::ItemManager;
+use crate::library::Library;
 use crate::llm::{SwappableLlm, UnconfiguredLlm};
 use crate::memory::Memories;
 use crate::notify::Notifier;
@@ -54,6 +55,7 @@ pub struct App {
     memories: Arc<Memories>,
     item_ops: Arc<Items>,
     cards: Arc<Cards>,
+    library: Arc<Library>,
     bots: Arc<Bots>,
     activity: Arc<Activity>,
     /// 共享 agent 目录按哪个家目录算（§5.6）。见 [`AppAssembly::shared_home`]。
@@ -299,6 +301,7 @@ impl App {
                 Arc::clone(&automations),
             ));
             let cards = Arc::new(Cards::new(Arc::clone(&base), Arc::clone(&mcp)));
+            let library = Arc::new(Library::new(Arc::clone(&base)));
             let bots = Arc::new(Bots::new(
                 Arc::clone(&base),
                 Arc::clone(&chats),
@@ -321,6 +324,7 @@ impl App {
                 memories,
                 item_ops,
                 cards,
+                library,
                 bots,
                 activity,
                 shared_home,
@@ -369,6 +373,11 @@ impl App {
     /// 等用户点的卡片。
     pub fn cards(&self) -> &Arc<Cards> {
         &self.cards
+    }
+
+    /// 资料库。
+    pub fn library(&self) -> &Arc<Library> {
+        &self.library
     }
 
     /// Bot 子系统。
@@ -541,6 +550,7 @@ pub fn protected_paths(snapshot: &ConfigSnapshot, home: &std::path::Path) -> Vec
         home.join(".env"),
         home.join(crate::config::SEALED_ENV_FILE),
         home.join(komo_store::vault::VAULT_FILE),
+        crate::library::dir(home),
     ]
 }
 

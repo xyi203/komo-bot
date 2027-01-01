@@ -11,6 +11,7 @@ export * from "./cards";
 export { keepOnDevice } from "./device-store";
 export { boot, FIRST_SCREEN_BOOT } from "./first-screen";
 export { keys } from "./keys";
+export * from "./library";
 export { uuid } from "./uuid";
 export * from "./vault";
 export { subscribeSession, type StreamState, type SubscribeOptions } from "./sse";

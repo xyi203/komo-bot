@@ -918,6 +918,7 @@ tidy_up = false
                 once: false,
                 until: None,
                 wake: None,
+                bot: None,
                 version: 1,
                 trigger: Trigger::Cron {
                     expr: "0 9,18 * * *".into(),

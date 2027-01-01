@@ -3,6 +3,7 @@
 pub mod background;
 pub mod config;
 pub mod http;
+pub mod library;
 pub mod nested;
 pub mod sse;
 #[cfg(feature = "ts")]

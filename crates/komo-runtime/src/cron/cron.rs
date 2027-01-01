@@ -590,6 +590,7 @@ mod tests {
             once: false,
             until: None,
             wake: None,
+            bot: None,
         }
     }
 

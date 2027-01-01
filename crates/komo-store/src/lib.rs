@@ -38,6 +38,9 @@ pub use repos::item::{TursoItemRepo, backfill_numbers};
 #[cfg(any(test, feature = "test-support"))]
 pub use repos::legacy_memory::seed_legacy_memory;
 pub use repos::legacy_memory::{LegacyMemory, list_legacy_memories};
+pub use repos::library::{
+    DeliveryOutcome, LibraryFile, NewDelivery, StoredLibraryItem, TursoLibraryRepo,
+};
 pub use repos::push::{NewPushSubscription, PushSubscription, TursoPushRepo};
 pub use repos::run_receipt::{NewRunReceipt, StoredRunReceipt, TursoRunReceiptRepo};
 pub use repos::suggestion::TursoSuggestionRepo;

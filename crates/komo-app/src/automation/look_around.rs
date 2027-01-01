@@ -82,6 +82,7 @@ fn desired_job(
         once: false,
         until: None,
         wake: None,
+        bot: None,
     }
 }
 

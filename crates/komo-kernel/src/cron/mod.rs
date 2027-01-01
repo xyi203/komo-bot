@@ -508,6 +508,11 @@ pub struct CronJob {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(skip))]
     pub wake: Option<ConversationId>,
+    /// 建它的 bot（UUID）：触发出来的会话归它，结论投进它的主对话。没记的（2027-01 之前建的、用户在终端里建的）
+    /// 和那个 bot 已经删掉的，归默认 bot。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub bot: Option<String>,
 }
 
 /// 调度器读到 Job 那一刻的调度状态，[`CronRepo::advance_from`](crate::traits::CronRepo::advance_from)
@@ -847,6 +852,7 @@ mod tests {
             once: false,
             until: None,
             wake: None,
+            bot: None,
         };
         job.advance(NOW, &zone).unwrap();
         let slot = job.next_run_at.unwrap();
@@ -881,6 +887,7 @@ mod tests {
             once,
             until,
             wake: None,
+            bot: None,
         }
     }
 
@@ -956,6 +963,7 @@ mod tests {
             once: false,
             until: None,
             wake: None,
+            bot: None,
         };
         assert!(job.advance(NOW, &NoZones).is_err());
         assert!(job.next_run_at.is_none());
@@ -1041,6 +1049,7 @@ mod tests {
             once: false,
             until: None,
             wake: None,
+            bot: None,
         };
         let slot = "2026-09-15T09:00:00Z".parse::<jiff::Timestamp>().unwrap();
 
@@ -1101,6 +1110,7 @@ mod tests {
             once: false,
             until: None,
             wake: None,
+            bot: None,
         };
         let slot = "2026-09-15T09:00:00Z".parse::<jiff::Timestamp>().unwrap();
 

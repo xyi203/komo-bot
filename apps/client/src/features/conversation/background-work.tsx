@@ -3,7 +3,6 @@ import type { Card, SessionSummary } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
-import { Spinner } from "@/components/spinner";
 import { waitingFor } from "@/features/activity/waiting";
 import { serverText } from "@/features/items/model";
 import { workerTitle } from "@/features/sessions/worker";
@@ -56,15 +55,14 @@ export function BackgroundWork({ kids, cards = [] }: { kids: readonly SessionSum
   if (!running.length && !waiting.length) return null;
   return (
     <div className="mt-2 mb-2 flex flex-col text-label text-muted">
-      {running.length === 1 && <WorkLine key={running[0]!.key} work={running[0]!} label={m.work_one({ title: running[0]!.title })} spin />}
+      {running.length === 1 && <WorkLine key={running[0]!.key} work={running[0]!} label={m.work_one({ title: running[0]!.title })} />}
       {running.length > 1 && (
         <>
-          <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className={`${control} gap-2.5 self-start hover:text-text`}>
-            <Spinner small />
+          <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className={`${control} self-start hover:text-text`}>
             <span role="status">{m.work_many({ count: running.length })}</span>
           </button>
           {open && (
-            <div className="flex flex-col pl-6">
+            <div className="flex flex-col pl-4">
               {running.map((work) => (
                 <WorkLine key={work.key} work={work} label={work.title} />
               ))}
@@ -81,7 +79,7 @@ export function BackgroundWork({ kids, cards = [] }: { kids: readonly SessionSum
   );
 }
 
-function WorkLine({ work, label, spin }: { work: Work; label: string; spin?: boolean }) {
+function WorkLine({ work, label }: { work: Work; label: string }) {
   const queryClient = useQueryClient();
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState("");
@@ -100,7 +98,6 @@ function WorkLine({ work, label, spin }: { work: Work; label: string; spin?: boo
   return (
     <div>
       <div className="flex items-center gap-2.5">
-        {spin && <Spinner small />}
         <span role="status" className="flex min-w-0">
           {work.session ? (
             <Link to="/sessions/$sessionId" params={{ sessionId: work.session }} className={`${control} min-w-0 text-muted no-underline hover:text-text`}>

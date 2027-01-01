@@ -22,7 +22,7 @@ export const keys = {
   worker: (id: string) => ["workers", id] as const,
   botRecall: (id: string, query: string) => ["bots", "recall", id, query] as const,
   library: ["library"] as const,
-  libraryOf: (bot?: string) => ["library", "list", bot ?? "all"] as const,
+  libraryOf: (bot: string) => ["library", "list", bot] as const,
   models: ["models"] as const,
   memoryStatus: ["memories", "status"] as const,
   interventions: ["interventions"] as const,

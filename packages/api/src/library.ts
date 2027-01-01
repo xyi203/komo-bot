@@ -12,8 +12,8 @@ export const libraryFileUrl = (id: string, download = false) => `${path(id)}/fil
 
 export const starLibraryItem = (id: string, starred: boolean) => put<LibraryItem>(path(id), { starred });
 
-/** 一个 bot 的；没给是全部，含已删除的 bot 留下的。 */
-export function useLibrary(bot?: string) {
+/** 一个 bot 自己的。 */
+export function useLibrary(bot: string) {
   return useQuery({
     queryKey: keys.libraryOf(bot),
     queryFn: () => get<LibraryResponse>("/v1/library", { bot }),

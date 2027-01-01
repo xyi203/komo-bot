@@ -12,6 +12,7 @@ use std::sync::Arc;
 use komo_kernel::protocol::config::ConfigSnapshot;
 use komo_kernel::protocol::http::ErrorCode;
 use komo_kernel::protocol::library::{LibraryFileView, LibraryItem, LibraryResponse};
+use komo_kernel::types::agent::MemoryMode;
 use komo_kernel::types::digest::ContentHash;
 use komo_kernel::types::ids::{SessionId, uuid_v7_at};
 use komo_store::db::from_ts;
@@ -40,6 +41,14 @@ pub enum Source {
     Link(String),
 }
 
+/// 查到的一条。
+pub struct Found {
+    pub item: LibraryItem,
+    pub path: Option<PathBuf>,
+    /// 是查的那个 bot 自己的。
+    pub own: bool,
+}
+
 pub struct Library {
     base: Arc<Base>,
     repo: TursoLibraryRepo,
@@ -57,13 +66,14 @@ impl Library {
         }
     }
 
-    async fn caller(&self, session: &SessionId) -> OperationResult<String> {
+    async fn caller(&self, session: &SessionId) -> OperationResult<(String, MemoryMode)> {
         let core = self.base.core()?;
         let record = core.session(session.as_str()).await?;
         let snapshot = self.base.snapshot();
         let resolved =
             agent_env::resolve(&self.base, &*core.storage, record.current_branch, &snapshot).await;
-        Ok(resolved.map_err(internal)?.agent_id)
+        let resolved = resolved.map_err(internal)?;
+        Ok((resolved.agent_id, resolved.profile.memory))
     }
 
     /// 放进调用会话那个 bot 的资料库。同一个文件或网址再放一次是更新原来那条。
@@ -74,7 +84,7 @@ impl Library {
         title: Option<String>,
         item: Option<String>,
     ) -> OperationResult<(LibraryItem, DeliveryOutcome)> {
-        let bot = self.caller(session).await?;
+        let (bot, _) = self.caller(session).await?;
         let title = title.as_deref().and_then(one_line);
         let now = self.base.clock.now();
         let _one = self.delivering.lock().await;
@@ -137,27 +147,39 @@ impl Library {
         Ok((view(&self.base.snapshot(), stored), outcome))
     }
 
-    /// 调用会话那个 bot 自己的条目，标题、文件名或网址里有 `query` 的。带上文件在磁盘上的位置，给 `read` 用。
-    pub async fn own(
+    /// 调用会话那个 bot 查得到的条目，自己的在前：标题、文件名、网址或别的 bot 的名字里有 `query` 的。
+    /// 带上文件在磁盘上的位置，给 `read` 用。给别人用的 bot（`memory = private / off`）只查得到自己的。
+    pub async fn search(
         &self,
         session: &SessionId,
         query: Option<&str>,
-    ) -> OperationResult<Vec<(LibraryItem, Option<PathBuf>)>> {
-        let bot = self.caller(session).await?;
+    ) -> OperationResult<Vec<Found>> {
+        let (bot, memory) = self.caller(session).await?;
         let wanted = query.unwrap_or_default().trim().to_lowercase();
         let snapshot = self.base.snapshot();
-        Ok(self
+        let only = (memory != MemoryMode::Shared).then_some(bot.as_str());
+        let (own, others): (Vec<_>, Vec<_>) = self
             .repo
-            .list(Some(&bot))
+            .list(only)
             .await?
             .into_iter()
+            .partition(|stored| stored.bot == bot);
+        Ok(own
+            .into_iter()
+            .chain(others)
             .map(|stored| {
                 let path = self.path_of(&stored);
-                (view(&snapshot, stored), path)
+                let own = stored.bot == bot;
+                Found {
+                    item: view(&snapshot, stored),
+                    path,
+                    own,
+                }
             })
-            .filter(|(item, _)| {
+            .filter(|Found { item, own, .. }| {
                 let name = item.file.as_ref().map(|file| &file.name);
-                [Some(&item.title), name, item.url.as_ref()]
+                let owner = item.bot_name.as_ref().filter(|_| !own);
+                [Some(&item.title), name, item.url.as_ref(), owner]
                     .into_iter()
                     .flatten()
                     .any(|text| text.to_lowercase().contains(&wanted))

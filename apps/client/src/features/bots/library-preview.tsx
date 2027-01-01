@@ -1,5 +1,6 @@
 import { libraryFileUrl, useLibraryText } from "@komo/api";
 import type { LibraryItem } from "@komo/protocol";
+import { useNavigate } from "@tanstack/react-router";
 import { BlockError, SkeletonRows } from "@/components/page";
 import { Markdown } from "@/components/markdown";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -10,6 +11,7 @@ import { formatSize } from "./library";
 
 /** 在当前页面上看一个文件；看不了的类型只给下载。 */
 export function LibraryPreview({ item, onClose }: { item: LibraryItem; onClose: () => void }) {
+  const navigate = useNavigate();
   const link = "shrink-0 text-label font-medium text-muted no-underline hover:text-text";
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -27,6 +29,7 @@ export function LibraryPreview({ item, onClose }: { item: LibraryItem; onClose: 
           <a href={libraryFileUrl(item.id, true)} download={item.file?.name} className={link}>
             {m.library_download()}
           </a>
+          <IconButton name="chat" label={m.library_to_chat()} onClick={() => void navigate({ to: "/sessions/$sessionId", params: { sessionId: item.session } })} />
           <DialogClose asChild>
             <IconButton name="x" label={m.library_close()} />
           </DialogClose>

@@ -246,6 +246,23 @@ fn hostname(authority: &str) -> String {
     name.trim_end_matches('.').to_ascii_lowercase()
 }
 
+/// 一个能把活交出去的外部 agent（`docs/acp.md`）：`command` 起来之后在 stdio 上说 ACP。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcpAgentConfig {
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// 带进子进程的变量名，值在 `.env` 里。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<String>,
+    /// 一句话说清它擅长什么，给 Bot 挑的时候看。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// 关着的留着配置，Bot 用不了。
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+}
+
 /// 一个 MCP 服务器（`docs/mcp.md`）。凭证不在这里：`env` / `bearer_token_env` 写的是
 /// `.env` 里的变量名。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -791,6 +808,9 @@ pub struct ConfigSnapshot {
     /// 删掉的撤工具、断开，改了的先删后加（照 pi 的 `mcp_servers_change`）。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mcp: BTreeMap<String, McpServerConfig>,
+    /// 外部 agent（`[acp.agents.<name>]`，`docs/acp.md`）。每次调用现读，改了下一次就生效。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub acp: BTreeMap<String, AcpAgentConfig>,
     /// 每个凭证**值**的哈希，按变量名索引。值本身不在快照里，这里只够回答"它变了
     /// 没有"。
     #[serde(default)]
@@ -939,6 +959,7 @@ mod tests {
                 workspaces_dir: PathBuf::from("/home/u/.komo/workspaces"),
             },
             mcp: BTreeMap::new(),
+            acp: BTreeMap::new(),
             credentials: BTreeMap::from([(
                 "KOMO_LLM_API_KEY".into(),
                 ContentHash::of_str("secret-1"),

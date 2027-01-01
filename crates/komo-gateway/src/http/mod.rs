@@ -7,6 +7,7 @@
 //! **除 `GET /healthz`、`/auth/*` 与静态文件外统一认证**（所有 `/v1/**`），由 [`crate::auth`] 的 layer
 //! 一次性挡住；所有路由之外还有一层 Host 校验（[`crate::web::host_guard`]）。
 
+pub mod acp;
 pub mod activity;
 pub mod attachments;
 pub mod auth;
@@ -252,6 +253,9 @@ fn shared_routes() -> Router<Api> {
         .route("/v1/mcp/{name}/oauth/start", post(mcp::oauth_start))
         .route("/v1/mcp/{name}/permissions", put(mcp::set_permissions))
         .route("/v1/mcp/{name}/disconnect", post(mcp::disconnect))
+        .route("/v1/acp", get(acp::list))
+        .route("/v1/acp/{name}", put(acp::put).delete(acp::remove))
+        .route("/v1/acp/{name}/check", post(acp::check))
         .route("/v1/direct", get(easytier::config))
         .route("/v1/direct/relay", get(easytier::relay))
         .route("/v1/direct/relay/{id}", post(easytier::relay_send))

@@ -64,7 +64,7 @@ task_hosts = ["git.example.com", "*.example.org"]
 ## 5. 用不了的
 
 - `komo` 命令：它能操作整个 Gateway。要用户决定的事写「状态：受阻」交回，由派它的 bot 去问。
-- MCP 工具：在 Gateway 这边执行，带着用户的登录，从能力面里去掉。
+- MCP 工具和别的 agent（`docs/acp.md`）：在 Gateway 这边执行，带着用户的登录，从能力面里去掉。
 - `sudo`。
 
 ## 6. 配置

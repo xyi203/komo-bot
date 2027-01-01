@@ -2,6 +2,7 @@
 //! （docs/komo_bot.md §13.4）。不碰 store，也不认识 durable 的引擎——工具任务由 runtime 的
 //! harness 驱动。
 
+pub mod acp;
 pub mod cancel;
 pub mod codemode;
 pub mod executor;

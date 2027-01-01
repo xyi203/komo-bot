@@ -26,23 +26,24 @@ use super::orchestrate::{
     AutomationRunsResponse, AutomationSummary, CommandReply,
 };
 use super::{
-    ArchiveSessionRequest, AuthMeResponse, AuthRevokeResponse, AuthSessionsResponse,
-    CancelRunResponse, ChatListResponse, ConfigCheckResponse, ConfigEditResponse,
-    ConfigEnvResponse, ConfigModelsResponse, ConfigReloadResponse, ConfigSettingsResponse,
-    ConfigVersionRequest, CreateSessionRequest, DeleteSessionRequest, EnabledRequest,
-    EnvSetRequest, ErrorBody, EventPage, EventQuery, FileDiff, FirstScreenResponse,
-    ForkSessionResponse, GlobalFrame, HealthResponse, InterventionAnswerRequest,
-    InterventionAnswerResponse, InterventionListResponse, ItemActionRequest, ItemAddRequest,
-    ItemAnswerRequest, ItemAskRequest, ItemChatResponse, ItemDetail, ItemListResponse,
-    ItemNoteReply, ItemNoteRequest, JobListResponse, LocalLinkResponse, ManualCronRunResponse,
-    McpReconnectRequest, McpReconnectResponse, McpServersResponse, MemoryMigrateRequest,
-    MemoryMigrateResponse, MemoryRecallHit, MemoryRecallRequest, MemoryRecallResponse,
-    ModelsResponse, NameSessionRequest, ProviderMemoryList, ProviderMemoryQuery,
-    ProviderModelsRequest, ProviderModelsResponse, ProviderUpsertRequest, PurgeBlocked,
-    PurgeSessionResponse, QueuedInputs, SessionChanges, SessionLifecycleResponse,
-    SessionListResponse, SessionModel, SetSessionModelRequest, SettingRequest, SkillsResponse,
-    SseFrame, SubmitRunRequest, SubmitRunResponse, SuggestionActReply, SuggestionListResponse,
-    TaskListResponse, ToolPermissionRequest, UploadAttachmentResponse,
+    AcpAgentRequest, AcpAgentsResponse, AcpCheckResponse, ArchiveSessionRequest, AuthMeResponse,
+    AuthRevokeResponse, AuthSessionsResponse, CancelRunResponse, ChatListResponse,
+    ConfigCheckResponse, ConfigEditResponse, ConfigEnvResponse, ConfigModelsResponse,
+    ConfigReloadResponse, ConfigSettingsResponse, ConfigVersionRequest, CreateSessionRequest,
+    DeleteSessionRequest, EnabledRequest, EnvSetRequest, ErrorBody, EventPage, EventQuery,
+    FileDiff, FirstScreenResponse, ForkSessionResponse, GlobalFrame, HealthResponse,
+    InterventionAnswerRequest, InterventionAnswerResponse, InterventionListResponse,
+    ItemActionRequest, ItemAddRequest, ItemAnswerRequest, ItemAskRequest, ItemChatResponse,
+    ItemDetail, ItemListResponse, ItemNoteReply, ItemNoteRequest, JobListResponse,
+    LocalLinkResponse, ManualCronRunResponse, McpReconnectRequest, McpReconnectResponse,
+    McpServersResponse, MemoryMigrateRequest, MemoryMigrateResponse, MemoryRecallHit,
+    MemoryRecallRequest, MemoryRecallResponse, ModelsResponse, NameSessionRequest,
+    ProviderMemoryList, ProviderMemoryQuery, ProviderModelsRequest, ProviderModelsResponse,
+    ProviderUpsertRequest, PurgeBlocked, PurgeSessionResponse, QueuedInputs, SessionChanges,
+    SessionLifecycleResponse, SessionListResponse, SessionModel, SetSessionModelRequest,
+    SettingRequest, SkillsResponse, SseFrame, SubmitRunRequest, SubmitRunResponse,
+    SuggestionActReply, SuggestionListResponse, TaskListResponse, ToolPermissionRequest,
+    UploadAttachmentResponse,
 };
 use super::{
     BotActivity, BotCreateRequest, BotDetail, BotListResponse, BotMemoryEdit,
@@ -174,6 +175,9 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(McpReconnectResponse::export_all(&cfg))?;
     each(EnabledRequest::export_all(&cfg))?;
     each(ToolPermissionRequest::export_all(&cfg))?;
+    each(AcpAgentsResponse::export_all(&cfg))?;
+    each(AcpAgentRequest::export_all(&cfg))?;
+    each(AcpCheckResponse::export_all(&cfg))?;
     each(SkillsResponse::export_all(&cfg))?;
     each(SuggestionListResponse::export_all(&cfg))?;
     each(SuggestionActReply::export_all(&cfg))?;

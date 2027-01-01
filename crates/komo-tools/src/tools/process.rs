@@ -517,7 +517,7 @@ pub async fn drive(
 /// TERM 整个进程组，等直接子进程回收**并且**整组都没了；超时升级 SIGKILL 再等一轮。
 /// 只等 `child.wait()` 不够：直接子进程退了，忽略 TERM 的孙子还会留在组里。
 /// KILL 之后还等不到（不可中断的系统调用等）：记一条 error，不装作已经收场。
-async fn reap(child: &mut tokio::process::Child, pgid: u32) {
+pub(crate) async fn reap(child: &mut tokio::process::Child, pgid: u32) {
     kill_process_group(pgid, "TERM").await;
     if group_gone(child, pgid, REAP_TIMEOUT).await {
         return;
@@ -579,9 +579,9 @@ async fn forward(
 
 /// 收尾时把在册的那一行销掉。放在守卫里是因为 `run_child` 有好几条出口。
 #[derive(Debug)]
-struct ForgetOnDrop {
-    registration: Option<ChildRegistration>,
-    pid: u32,
+pub(crate) struct ForgetOnDrop {
+    pub registration: Option<ChildRegistration>,
+    pub pid: u32,
 }
 
 impl Drop for ForgetOnDrop {

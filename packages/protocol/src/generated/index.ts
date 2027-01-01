@@ -1,4 +1,8 @@
 // 由 `cargo test -p komo-kernel --features ts` 生成，不要手改。
+export type { AcpAgentRequest } from "./AcpAgentRequest";
+export type { AcpAgentView } from "./AcpAgentView";
+export type { AcpAgentsResponse } from "./AcpAgentsResponse";
+export type { AcpCheckResponse } from "./AcpCheckResponse";
 export type { ActivityAttention } from "./ActivityAttention";
 export type { ActivityDone } from "./ActivityDone";
 export type { ActivityItemRow } from "./ActivityItemRow";

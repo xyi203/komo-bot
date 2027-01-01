@@ -91,6 +91,7 @@ Gateway 持有模型连接、数据库与提交线、工具环境和运行状态
 **Bot 的四个工具。** 在 codemode 脚本里用 `tools.*` 调，代码在 `komo-app/src/runtime/bot_tools/`，规则仍在各业务模块里。
 调用方是谁由执行引擎给，脚本改不了。沙箱里的写代码任务（`docs/sandbox.md`）没有这几个工具，「主动看看」只能用 `item` 的 list / suggest 和 `task` 的 list。
 文档和注释里写 `task.start` 指 `tools.task({ action: "start", … })`。
+设置页「模型」里打开了别的 agent 时还有 `tools.agent`，把活交给这台机器上的别的 agent（`docs/acp.md`）。
 
 | 工具 | 动作 | 取代的命令 |
 | --- | --- | --- |
@@ -1344,7 +1345,7 @@ komo-llm       模型这一层：生成协议适配器（无状态 `ModelStream`
                内置记忆删除。）
                deps: kernel, reqwest, tokio, grep（上下文超长的报错匹配）, base64, tempfile, futures-util
 
-komo-tools     tools/{read,edit,bash,codemode,mcp,…}（都在 codemode 脚本里调用，模型只看到 `codemode`）、
+komo-tools     tools/{read,edit,bash,codemode,mcp,…}（都在 codemode 脚本里调用，模型只看到 `codemode`）、acp（外部 agent 的客户端，`docs/acp.md`）、
                工具目录（`executor::ToolExecutor`）、codemode（djs worker 与协议，`komo __codemode-worker`
                的函数体也在这里）、MCP 客户端与登录（`mcp` / `mcp_auth`）、子进程登记（`recovery`）、
                `images` / `limits` / `spawn` / `cancel` 小件。编排（worker、automation）是 `komo` 命令，不是工具。

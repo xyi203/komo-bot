@@ -86,6 +86,7 @@ pub fn snapshot_fixture() -> ConfigSnapshot {
             agents: std::collections::BTreeMap::from([("assistant".into(), assistant)]),
         },
         mcp: Default::default(),
+        acp: Default::default(),
         paths: PathsConfig {
             sessions_dir: home.join("sessions"),
             skill_dirs: vec![home.join("skills")],

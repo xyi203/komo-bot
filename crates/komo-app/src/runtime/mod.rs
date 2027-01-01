@@ -15,6 +15,7 @@
 //! | `hooks` | `AgentHooks`：系统段 / 召回 / 压缩 / 工具表（按当前配置现解析，解析本身在 `chat::agent_env`） | W1b |
 //! | `orchestration` | `OrchestrationHooks`：`check_effort`、契约段、后台作业委托 `JobRunner` | W1b |
 //! | `bot_tools` | Bot 操作 Komo 自己的工具：`memory` / `item` / `task` / `context` | — |
+//! | `agents` | `tools.agent`：把活交给别的 agent（`docs/acp.md`） | — |
 //! | `changes` | 一轮改了哪些文件（工具包装与 `App::changes`） | — |
 //! | `guard` | 先问再做：工具执行前后接上 `card` 的卡片 | — |
 //! | `vault` | `bash` 按名字拿保险库密钥的那一头（`docs/vault.md`） | — |
@@ -28,6 +29,7 @@
 //! 事件帧投影（`feed`）、看客（`watch`）在 `chat`；cron 的 `CronTarget` 与终态回写在 `automation`；
 //! 记忆的装配（`MEMORY_TICK`）在 `memory::tick`。
 
+pub(crate) mod agents;
 pub mod assemble;
 pub mod background;
 pub(crate) mod bot_tools;

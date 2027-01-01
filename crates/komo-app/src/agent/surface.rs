@@ -9,6 +9,9 @@ use komo_kernel::types::surface::AgentSurface;
 /// Bot 操作 Komo 自己的工具（`runtime::bot_tools`）。
 pub const BOT_TOOLS: [&str; 4] = ["memory", "item", "task", "context"];
 
+/// 把活交给别的 agent 的工具（`runtime::agents`）。
+pub const AGENT_TOOL: &str = "agent";
+
 /// 一份 Profile 在**这份工具目录**里挑出来的能力面。
 ///
 /// 目录里没有的名字**不算数**，而且必须报出来：静默采纳一份写错的配置，等于让操作者以为

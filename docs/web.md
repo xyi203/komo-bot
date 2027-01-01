@@ -24,7 +24,9 @@ Komo 的主要入口，电脑和手机用同一个网页（`docs/clients.md`）�
 - **老地址**：`/goals/$id`（推送和 Telegram 里提问的链接）转到提问的那段对话，没有在问的转到负责它的 bot；`/chats/$id` 转到 `/sessions/$id`；`/goals`、`/activity`、`/automations` 回首页，`/activity/worker/$session` 转到任务的对话。
 - **对话**（`features/conversation/`）：两边都是气泡（`bubble.tsx`、`user-bubble.tsx`），隔了 15 分钟以上才在中间写一次时间（`time-gap.ts`）。只留说的话、任务卡片、要用户答的问题和出错原因：思考、调用、召回、压缩、唤醒抬头、后台命令和脚本跑完交回的输出都不画（`visible.ts`），在跑时写一行「正在处理」。执行步骤没删，从会话页「⋯」的「执行步骤」或 bot 设置最下面的「排查问题」进（地址带 `#steps`）。输入框平时一行，写长了变两行卡片（`composer/expanded.ts`）。
 - **默认 bot 的名字**：没起过名字（配置里是 `assistant` 或 `Komo`）时显示 Komo Bot（`packages/api/src/bot-name.ts`），只管显示；用户起过的照用。
-- **bot 资料页**（`features/bots/bot-panel.tsx`）：点对话顶上的名字打开，在对话右侧，手机上盖满整屏。bot 的设置也在这里，分三层，都在这一栏里换，左上角返回上一层（Esc 也是），第一层的左上角是关闭。改了就存，没有保存按钮；编辑页右上角有「完成」，和返回一样回资料页；换头像要点「完成」才存，返回就不换。2027-01-01 前设置是单独的一页；老地址 `/bots/$id/settings` 回对话并打开资料页，侧栏 bot 菜单的「设置」也是打开这里。
+- **bot 资料页**（`features/bots/bot-panel.tsx`）：点对话顶上的名字打开。电脑（>900）和手机（≤900）是两套布局，各照 Grok Bot 的那一端，只共用存取逻辑（`use-identity.ts`、`use-save-bot.ts`、`use-delete-bot.ts` 等）；改一端时另一端不能跟着变，要截图核对。两端都是改了就存，换头像要点「完成」才存。
+  - **电脑**：对话右侧一栏（`panel-desktop.tsx`）。左上角齿轮，右上角关闭（焦点在这一栏里时 Esc 也是），头像和名字居中，下面两个标签：活动（简介、定时、权限平铺，定时一行一个开关，删除在行内「⋯」里，权限是下拉）和资料库。齿轮和侧栏 bot 菜单的「设置」打开设置页 `/bots/$id/settings`（`bot-settings-page.tsx`），占满对话那一块：头像在左上，往下是名字、简介、模型，权限，技能（收着，点开有搜索），排查问题，删除（默认 bot 没有），右上角或 Esc 关闭。
+  - **手机**：盖满整屏，设置也在里面，分三层，左上角返回上一层，第一层的左上角是关闭。编辑页右上角有「完成」，和返回一样回资料页。`/bots/$id/settings` 在手机上回对话并打开资料页。下面三条说的是手机。
   - **第一层**：大头像、名字、「编辑」；定时、资料库、技能各一行，右边写有几个；权限（自动 / 只读，`docs/confirm.md` §1.1）直接在这里选。右上角「⋯」里是排查问题和删除（默认 bot 没有删除，要再点一次确认）。记忆服务连不上时多一行，点进排查问题。
   - **第二层**，一项一页：编辑（`panel-edit.tsx`：头像、名字、简介即 `bot.toml` 的 `card`、模型）；定时（`panel-automations.tsx`）；资料库（`panel-library.tsx`，预览在 `library-preview.tsx`，见 `docs/library.md`）；技能（`panel-abilities.tsx`）；排查问题（`panel-trouble.tsx`：执行步骤、运行记录、最近往来）。
   - **第三层**：换头像；一条定时（时间、下一次、开关、删除，只响一次的没有开关）；运行记录和最近往来。

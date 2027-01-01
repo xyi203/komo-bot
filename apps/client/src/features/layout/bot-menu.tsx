@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { Icon } from "@/components/icon";
 import { openBotPanel } from "@/features/bots/bot-panel-store";
 import { errorText } from "@/lib/errors";
+import { useNarrow } from "@/lib/hooks";
 import { showToast } from "@/lib/toast";
 import { m } from "@/paraglide/messages.js";
 import { closeDrawer } from "./drawer";
@@ -25,7 +26,9 @@ export function BotMenu({ bot, children }: { bot: BotRow; children: ReactNode })
     }
     await queryClient.invalidateQueries({ queryKey: keys.bots });
   };
+  const narrow = useNarrow();
   const openSettings = () => {
+    if (!narrow) return void navigate({ to: "/bots/$id/settings", params: { id: bot.id } });
     openBotPanel();
     closeDrawer();
     void navigate({ to: "/bots/$id", params: { id: bot.id } });

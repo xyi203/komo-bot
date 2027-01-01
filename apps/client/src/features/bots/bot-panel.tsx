@@ -1,7 +1,5 @@
-import { deleteBot, keys, memoryProblem, useBotActivity, useLibrary, useMemoryStatus, useSkills } from "@komo/api";
+import { memoryProblem, useBotActivity, useLibrary, useMemoryStatus, useSkills } from "@komo/api";
 import type { BotDetail, BotRow } from "@komo/protocol";
-import { useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
@@ -9,35 +7,44 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { IconButton } from "@/components/ui/icon-button";
 import { PanelShell, roundButton } from "@/features/process/panel-shell";
 import { Group } from "@/features/settings/controls";
-import { errorText } from "@/lib/errors";
-import { showToast } from "@/lib/toast";
+import { useNarrow } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { BotAvatar } from "./bot-avatar";
 import { SkillsPlace } from "./panel-abilities";
 import { AutomationPlace, AutomationsPlace, isOn, listed } from "./panel-automations";
+import { DesktopPanel } from "./panel-desktop";
 import { AvatarPlace, EditPlace } from "./panel-edit";
 import { LibraryPlace } from "./panel-library";
 import { MailPlace, RunsPlace, TroublePlace } from "./panel-trouble";
-import { closeBotPanel } from "./bot-panel-store";
 import { panelBody, PanelHeader, PlaceRow, WithDetail, type PanelPlace } from "./bot-panel-page";
+import { useDeleteBot } from "./use-delete-bot";
 import { useSaveBot } from "./use-save-bot";
 
 /**
- * bot 资料页和它的设置（docs/web.md §2）：点对话顶上的名字打开，在对话右侧，手机上盖满整屏。分三层，都在这一栏里换：
- * 第一层是头像、名字和各项现在的状态，权限直接在这里选；第二层一项一页；第三层是单项里再往里的（头像、一条定时）。
+ * bot 资料页（docs/web.md §2），点对话顶上的名字打开。电脑和手机是两套布局，改一边不动另一边：
+ * 电脑上是对话右侧的一栏（`panel-desktop.tsx`），设置另有一页（`bot-settings-page.tsx`）；
+ * 手机上盖满整屏，设置也在里面，分三层：第一层是头像、名字和各项现在的状态，权限直接在这里选；第二层一项一页；第三层是单项里再往里的（头像、一条定时）。
  */
 export function BotPanel({ bot, onClose }: { bot: BotRow; onClose: () => void }) {
+  const narrow = useNarrow();
   const [path, setPath] = useState<PanelPlace[]>([]);
   const box = useRef<HTMLDivElement>(null);
   // 换层前先离开输入框，正写着的才会存上：iOS 上点按钮不会让输入框失焦
-  const go = (next: (current: PanelPlace[]) => PanelPlace[]) => {
+  const leaveField = () => {
     const focused = document.activeElement;
     if (focused instanceof HTMLElement && box.current?.contains(focused)) focused.blur();
+  };
+  const go = (next: (current: PanelPlace[]) => PanelPlace[]) => {
+    leaveField();
     setPath(next);
   };
   const open = (place: PanelPlace) => go((current) => [...current, place]);
   const back = () => go((current) => current.slice(0, -1));
+  const close = () => {
+    leaveField();
+    onClose();
+  };
 
   // 换了一层，原来聚焦的按钮没了：焦点落到新一层左上角的按钮上，键盘接着能用
   const depth = useRef(0);
@@ -54,17 +61,17 @@ export function BotPanel({ bot, onClose }: { bot: BotRow; onClose: () => void })
       if (target !== document.body && !box.current?.contains(target)) return;
       // 搜索框里有字时，Esc 是清空它
       if (target instanceof HTMLInputElement && target.type === "search" && target.value) return;
-      if (path.length) back();
-      else onClose();
+      if (narrow && path.length) back();
+      else close();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [path.length, onClose]);
+  }, [narrow, path.length, onClose]);
 
   return (
     <PanelShell label={m.bot_panel_title({ name: bot.name })}>
       <div ref={box} className="flex min-h-0 flex-1 flex-col">
-        <Place bot={bot} place={path.at(-1)} onOpen={open} onBack={back} onClose={onClose} />
+        {narrow ? <Place bot={bot} place={path.at(-1)} onOpen={open} onBack={back} onClose={close} /> : <DesktopPanel bot={bot} onClose={close} />}
       </div>
     </PanelShell>
   );
@@ -170,23 +177,8 @@ function Mode({ detail }: { detail: BotDetail }) {
 
 /** 右上角的「⋯」：排查问题；删除（默认 bot 没有），点两次才删，删完回首页（默认 bot）。 */
 function More({ bot, onTrouble }: { bot: BotRow; onTrouble: () => void }) {
-  const queryClient = useQueryClient();
-  const navigate = useNavigate();
+  const { busy, remove } = useDeleteBot(bot.id);
   const [sure, setSure] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const remove = async () => {
-    setBusy(true);
-    try {
-      await deleteBot(bot.id);
-    } catch (error) {
-      showToast(errorText(error));
-      return setBusy(false);
-    }
-    closeBotPanel();
-    await queryClient.invalidateQueries({ queryKey: keys.bots });
-    await navigate({ to: "/" });
-    queryClient.removeQueries({ queryKey: keys.bot(bot.id) });
-  };
   return (
     <DropdownMenu onOpenChange={() => setSure(false)}>
       <DropdownMenuTrigger asChild>

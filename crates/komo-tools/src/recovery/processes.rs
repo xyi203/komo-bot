@@ -5,7 +5,9 @@
 //! 锁管不到 shell 留下的进程组，所以谁启动它们谁在 [`ChildRegistry`] 里留一行（pid / 进程组 /
 //! 启动时刻），[`ProcessProbe`] 逐行核实。
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 use jiff::Timestamp;
 use komo_kernel::types::ids::ExecutorId;
@@ -193,6 +195,13 @@ fn parse_etime(text: &str) -> Option<u64> {
     Some(days * 86_400 + seconds)
 }
 
+/// 改登记是「读整份、改、写回」，同时起停的几个进程要排队。好几处各有一个 [`ChildRegistry`]，所以锁全进程一把。
+static WRITING: Mutex<()> = Mutex::new(());
+
+fn writing() -> MutexGuard<'static, ()> {
+    WRITING.lock().unwrap_or_else(|error| error.into_inner())
+}
+
 /// `runtime/children/<executor>.json`：一个执行实例留下的在册子进程。
 #[derive(Debug, Clone)]
 pub struct ChildRegistry {
@@ -223,6 +232,7 @@ impl ChildRegistry {
 
     /// 记一行。**启动子进程的那一方调它**（工具层），恢复扫描只读。
     pub fn record(&self, executor: &ExecutorId, child: ChildProcess) -> std::io::Result<()> {
+        let _writing = writing();
         let mut children = self.children(executor);
         children.retain(|existing| existing.pid != child.pid);
         children.push(child);
@@ -231,6 +241,7 @@ impl ChildRegistry {
 
     /// 销掉一行（进程正常收尾了）。
     pub fn forget(&self, executor: &ExecutorId, pid: u32) -> std::io::Result<()> {
+        let _writing = writing();
         let mut children = self.children(executor);
         children.retain(|existing| existing.pid != pid);
         self.write(executor, &children)
@@ -239,7 +250,11 @@ impl ChildRegistry {
     fn write(&self, executor: &ExecutorId, children: &[ChildProcess]) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.dir)?;
         let text = serde_json::to_string_pretty(children)?;
-        std::fs::write(self.file(executor), text)
+        // 整个换上去：读的人看不到写了一半的，写到一半崩了旧的还在。
+        let mut staged = tempfile::NamedTempFile::new_in(&self.dir)?;
+        staged.write_all(text.as_bytes())?;
+        staged.persist(self.file(executor))?;
+        Ok(())
     }
 
     pub fn dir(&self) -> &Path {
@@ -276,6 +291,32 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![2]
         );
+    }
+
+    #[test]
+    fn children_starting_and_finishing_together_never_lose_a_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let executor = ExecutorId::from_raw("exec");
+        std::thread::scope(|scope| {
+            for worker in 0..8u32 {
+                let (path, executor) = (dir.path(), &executor);
+                scope.spawn(move || {
+                    let registry = ChildRegistry::new(path);
+                    for nth in 0..25 {
+                        let pid = worker * 100 + nth;
+                        registry.record(executor, child(pid)).unwrap();
+                        if nth > 0 {
+                            registry.forget(executor, pid - 1).unwrap();
+                        }
+                    }
+                });
+            }
+        });
+        let left = ChildRegistry::new(dir.path()).children(&executor);
+        let mut left: Vec<u32> = left.into_iter().map(|child| child.pid).collect();
+        left.sort_unstable();
+        assert_eq!(left, [24, 124, 224, 324, 424, 524, 624, 724]);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

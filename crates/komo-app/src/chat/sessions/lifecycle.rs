@@ -600,8 +600,9 @@ impl DurableCore {
     pub async fn check_blobs(&self, sessions_dir: &Path) -> Result<(u32, u32), SessionError> {
         let (mut checked, mut faulted) = (0, 0);
         for status in [TaskStatus::Pending, TaskStatus::Running] {
+            // 只按状态查，种类在下面筛：两个条件一起给，Turso 会走 `tasks_by_kind`，把已终结的工具任务
+            // 全读一遍，任务攒得越多启动越慢。
             let query = TaskQuery {
-                kind: Some(TOOL_KIND.to_owned()),
                 status: Some(status),
                 ..TaskQuery::default()
             };
@@ -612,6 +613,9 @@ impl DurableCore {
                     .scan_tasks(&query, SCAN_PAGE, cursor.as_ref())
                     .await?;
                 for task in page.items {
+                    if task.kind != TOOL_KIND {
+                        continue;
+                    }
                     let checkpoint = match &task.state {
                         TaskState::Pending { checkpoint } | TaskState::Running { checkpoint } => {
                             checkpoint

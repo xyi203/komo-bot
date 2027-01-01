@@ -6,7 +6,6 @@ import type { userBubble } from "@/features/bots/face";
 import { needsOwner } from "@/features/bots/model";
 import { openDrawer } from "@/features/layout/drawer";
 import { botKeyOf } from "@/features/layout/paths";
-import { useConnection } from "@/lib/connection";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 
@@ -80,7 +79,6 @@ export function ChatLayout({
         {hero ? (
           <div className="flex min-h-0 flex-1 flex-col justify-center-safe overflow-auto pt-16 pb-[14vh] keyboard:justify-end keyboard:pb-0">
             <div className="mb-7 px-8 text-center max-[600px]:px-4">{hero}</div>
-            <ConnectionNotice />
             {composer}
           </div>
         ) : (
@@ -95,7 +93,6 @@ export function ChatLayout({
             >
               <div className="mx-auto max-w-180">{children}</div>
             </div>
-            <ConnectionNotice />
             {composer}
           </>
         )}
@@ -166,17 +163,5 @@ export function SkeletonThread() {
       {bar("88%")}
       {bar("64%")}
     </div>
-  );
-}
-
-/** 输入框上方的一行连接提示：连不上或事件流断了才出现，连上后自己消失；不挡输入，发送失败有各自的重试。 */
-function ConnectionNotice() {
-  const problem = useConnection();
-  if (!problem) return null;
-  return (
-    <p role="status" className="shrink-0 px-8 pb-2 text-center text-label text-muted max-[600px]:px-3">
-      <span aria-hidden="true" className={cn("mr-2 inline-block size-1.5 rounded-full align-middle", problem === "down" ? "bg-negative" : "bg-wait-dot")} />
-      {problem === "down" ? m.conn_notice_down() : m.conn_retrying()}
-    </p>
   );
 }

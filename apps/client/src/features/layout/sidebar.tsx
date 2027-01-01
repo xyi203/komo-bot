@@ -205,7 +205,7 @@ function SettingsButton() {
   return (
     <IconButton label={label} aria-pressed={open} onClick={() => openSettings()} className={cn(round, "relative")}>
       <Icon name="sliders" />
-      {problem && <span aria-hidden="true" className={cn("absolute top-1.5 right-1.5 size-2 rounded-full", problem === "down" ? "bg-negative" : "bg-wait-dot")} />}
+      {problem && <span aria-hidden="true" className="absolute top-1.5 right-1.5 size-2 rounded-full bg-wait-dot" />}
     </IconButton>
   );
 }

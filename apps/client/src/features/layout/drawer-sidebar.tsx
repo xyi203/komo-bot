@@ -115,7 +115,7 @@ function Account() {
     <button type="button" aria-label={label} onClick={() => openSettings("general")} className="flex h-11 min-w-0 cursor-pointer items-center gap-3 rounded-full px-2 text-left text-text">
       <span className="relative grid size-8 shrink-0 place-items-center rounded-full bg-raised text-body font-semibold text-muted shadow-ring">
         {name ? Array.from(name)[0]?.toUpperCase() : <Icon name="sliders" />}
-        {problem && <span aria-hidden="true" className={cn("absolute top-0 right-0 size-2 rounded-full", problem === "down" ? "bg-negative" : "bg-wait-dot")} />}
+        {problem && <span aria-hidden="true" className="absolute top-0 right-0 size-2 rounded-full bg-wait-dot" />}
       </span>
       <span className="truncate text-[17px] leading-6">{name ?? m.nav_settings()}</span>
     </button>

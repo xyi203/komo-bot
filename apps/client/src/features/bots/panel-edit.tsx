@@ -29,10 +29,18 @@ function Labeled({ id, label, children }: { id: string; label: string; children:
   );
 }
 
-/** 编辑：头像（点进去挑）、名字、简介、模型。改了就存，没有保存按钮。推理强度只在 `bot.toml` 里改。 */
+/** 编辑：头像（点进去挑）、名字、简介、模型。改了就存，「完成」和返回一样回资料页。推理强度只在 `bot.toml` 里改。 */
 export function EditPlace({ id, onOpen, onBack }: { id: string; onOpen: (place: PanelPlace) => void; onBack: () => void }) {
   return (
-    <PanelPage title={m.bot_edit()} onBack={onBack}>
+    <PanelPage
+      title={m.bot_edit()}
+      onBack={onBack}
+      action={
+        <Button variant="primary" onClick={onBack} className="narrow:h-11">
+          {m.bot_panel_done()}
+        </Button>
+      }
+    >
       <WithDetail id={id}>{(detail) => <EditFields detail={detail} onAvatar={() => onOpen({ at: "avatar" })} />}</WithDetail>
     </PanelPage>
   );

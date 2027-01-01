@@ -6,6 +6,8 @@ import type {
   BotMessagesResponse,
   BotRow,
   BotUpdateRequest,
+  DocumentPutRequest,
+  DocumentView,
   MemoryRecallResponse,
   QueuedInputs,
   TaskListResponse,
@@ -79,6 +81,17 @@ export function seedFirstScreen(queryClient: QueryClient) {
 /** 设置页读的：一个 bot 的定义与主动看看、Tidy-up 的现状。 */
 export function useBot(id: string) {
   return useQuery({ queryKey: keys.bot(id), queryFn: () => fetchBot(id), retry: false });
+}
+
+const rulesPath = (id: string) => `/v1/bots/${enc(id)}/documents/SOUL.md`;
+
+/** 规则：这个 bot 的 `SOUL.md`（它是谁、怎么做事）。还没有时 `revision` 是 0、正文是空的。 */
+export function useBotRules(id: string) {
+  return useQuery({ queryKey: keys.botRules(id), queryFn: () => get<DocumentView>(rulesPath(id)), retry: false });
+}
+
+export async function putBotRules(queryClient: QueryClient, id: string, body: DocumentPutRequest) {
+  queryClient.setQueryData(keys.botRules(id), await put<DocumentView>(rulesPath(id), body));
 }
 
 /** 活动面板里归这个 bot 的几块；有在跑的 worker 时 5 秒一次，否则 15 秒。 */

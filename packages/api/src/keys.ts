@@ -16,6 +16,7 @@ export const keys = {
   botActivity: (id: string) => ["bots", "activity", id] as const,
   botArchivedWorkers: (id: string) => ["bots", "archived-workers", id] as const,
   botMessages: (id: string) => ["bots", "messages", id] as const,
+  botRules: (id: string) => ["bots", "rules", id] as const,
   activity: ["activity"] as const,
   activityOf: (bot?: string) => ["activity", bot ?? "all"] as const,
   workers: ["workers"] as const,

@@ -1,31 +1,25 @@
 import { memoryProblem, useBotActivity, useMemoryStatus } from "@komo/api";
-import type { AutomationSummary, BotRow } from "@komo/protocol";
-import { Link, useNavigate } from "@tanstack/react-router";
+import type { AutomationSummary, BotDetail, BotRow } from "@komo/protocol";
+import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { Icon } from "@/components/icon";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { IconButton } from "@/components/ui/icon-button";
 import { roundButton } from "@/features/process/panel-shell";
-import { Group, Switch } from "@/features/settings/controls";
+import { Switch } from "@/features/settings/controls";
 import { errorText } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
-import { BotAbout } from "./bot-about";
 import { BotAvatar } from "./bot-avatar";
-import { panelBody, PanelHeader, PlaceRow, WithDetail } from "./bot-panel-page";
-import { ModeSelect } from "./mode-select";
+import { panelBody, PanelHeader, WithDetail } from "./bot-panel-page";
+import { AboutGroup, DeskAction, DeskGroup, deskLink, DeskRow, DeskTabs, ModeGroup } from "./desktop-parts";
 import { isOn, listed, useChangeAutomation, useNewAutomation, when } from "./panel-automations";
 import { LibraryPanel } from "./panel-library";
+import { useIdentity } from "./use-identity";
 
-type Tab = "activity" | "library";
-
-/** 电脑上的资料页：对话右侧一栏，头像和名字下面两个标签。活动里简介、定时、权限平铺；别的在左上角齿轮打开的设置页。 */
+/** 电脑上的资料页：对话右侧一栏。名字和简介点一下就能改；活动里定时、权限平铺；别的在左上角齿轮打开的设置页。 */
 export function DesktopPanel({ bot, onClose }: { bot: BotRow; onClose: () => void }) {
-  const [tab, setTab] = useState<Tab>("activity");
-  const tabs = [
-    { id: "activity", label: m.bot_tab_activity() },
-    { id: "library", label: m.library_title() },
-  ] as const;
+  const [tab, setTab] = useState<"activity" | "library">("activity");
   return (
     <>
       <PanelHeader
@@ -37,47 +31,69 @@ export function DesktopPanel({ bot, onClose }: { bot: BotRow; onClose: () => voi
         right={<IconButton name="x" label={m.bot_panel_close()} onClick={onClose} className={roundButton} />}
       />
       <div className={panelBody}>
-        <div className="flex flex-col items-center pt-1 text-center">
-          <BotAvatar bot={bot} size="xl" />
-          <p className="mt-3 mb-0 max-w-full truncate text-dialog-title font-semibold">{bot.name}</p>
-        </div>
-        <div role="group" aria-label={m.bot_panel_title({ name: bot.name })} className="mt-4 mb-6 flex justify-center gap-1">
-          {tabs.map(({ id, label }) => (
-            <button
-              key={id}
-              type="button"
-              aria-pressed={tab === id}
-              onClick={() => setTab(id)}
-              className="h-8.5 cursor-pointer rounded-full px-3.5 text-body text-muted transition-colors hover:text-text aria-pressed:bg-active aria-pressed:text-text"
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        {tab === "activity" ? <Activity bot={bot} /> : <LibraryPanel bot={bot} />}
+        <WithDetail id={bot.id}>
+          {(detail) => (
+            <>
+              <div className="flex flex-col items-center">
+                <BotAvatar bot={bot} className="size-15" />
+                <Name detail={detail} />
+              </div>
+              <DeskTabs
+                label={m.bot_panel_title({ name: bot.name })}
+                value={tab}
+                tabs={[
+                  { id: "activity", label: m.bot_tab_activity() },
+                  { id: "library", label: m.library_title() },
+                ]}
+                onChange={setTab}
+                className="mt-3.5 mb-7 justify-center"
+              />
+              {tab === "activity" ? <Activity bot={bot} detail={detail} /> : <LibraryPanel bot={bot} />}
+            </>
+          )}
+        </WithDetail>
       </div>
     </>
   );
 }
 
-function Activity({ bot }: { bot: BotRow }) {
-  const navigate = useNavigate();
+/** 看着是标题，点一下就能改；离开或回车时存。 */
+function Name({ detail }: { detail: BotDetail }) {
+  const { name, setName, saveName } = useIdentity(detail);
+  return (
+    <input
+      aria-label={m.bots_field_name()}
+      title={m.bot_rename()}
+      value={name}
+      maxLength={60}
+      autoComplete="off"
+      spellCheck={false}
+      onChange={(event) => setName(event.target.value)}
+      onBlur={() => void saveName()}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur();
+      }}
+      className="mt-3 h-9 field-sizing-content max-w-full min-w-16 cursor-text truncate rounded-control bg-transparent px-3 text-center text-dialog-title font-medium text-text outline-none transition-colors hover:bg-hover focus:bg-card focus:shadow-[0_0_0_1px_var(--color-ring-strong)]"
+    />
+  );
+}
+
+function Activity({ bot, detail }: { bot: BotRow; detail: BotDetail }) {
   const memoryDown = memoryProblem(useMemoryStatus().data) === "down";
   return (
     <>
       {memoryDown && (
-        <Group>
-          <PlaceRow icon="memory" title={m.bot_trouble_memory()} onClick={() => void navigate({ to: "/bots/$id/settings", params: { id: bot.id } })} />
-        </Group>
+        <DeskGroup>
+          <Link to="/bots/$id/settings" params={{ id: bot.id }} className={deskLink}>
+            <Icon name="memory" className="size-4.5 text-muted" />
+            <span className="flex-1">{m.bot_trouble_memory()}</span>
+            <Icon name="right" className="size-4 text-faint" />
+          </Link>
+        </DeskGroup>
       )}
-      <section className="mt-8 first:mt-0">
-        <label htmlFor="bot-about" className="mb-2 block px-5 text-label font-medium text-muted">
-          {m.bot_about()}
-        </label>
-        <BotAbout id={bot.id} inputId="bot-about" className="min-h-12 w-full rounded-card bg-card px-5 py-3 shadow-ring focus:shadow-[0_0_0_1px_var(--color-ring-strong)]" />
-      </section>
+      <AboutGroup id={bot.id} title={m.bot_about()} />
       <Automations bot={bot} />
-      <WithDetail id={bot.id}>{(detail) => <ModeSelect detail={detail} />}</WithDetail>
+      <ModeGroup detail={detail} />
     </>
   );
 }
@@ -85,41 +101,26 @@ function Activity({ bot }: { bot: BotRow }) {
 function Automations({ bot }: { bot: BotRow }) {
   const activity = useBotActivity(bot.id);
   const ask = useNewAutomation(bot);
+  const rows = activity.data && listed(activity.data.automations);
   return (
-    <Group title={m.bot_panel_automations()}>
-      {activity.data ? (
-        <>
-          {listed(activity.data.automations).map((automation) => (
-            <AutomationRow key={automation.id} automation={automation} />
-          ))}
-          <button type="button" onClick={ask} className="flex min-h-12 w-full cursor-pointer items-center gap-3 text-left text-read">
-            <Icon name="plus" className="size-4.5 text-muted" />
-            {m.automation_new_button()}
-          </button>
-        </>
-      ) : (
-        <p className="m-0 py-3.5 text-label text-faint">{activity.isError ? m.activity_error({ message: errorText(activity.error) }) : m.sessions_loading()}</p>
+    <DeskGroup title={m.bot_panel_automations()} action={<DeskAction onClick={ask}>{m.automation_new_button()}</DeskAction>}>
+      {rows?.map((automation) => <AutomationRow key={automation.id} automation={automation} />)}
+      {!rows?.length && (
+        <DeskRow title={<span className="text-muted">{rows ? m.bot_panel_none() : activity.isError ? m.activity_error({ message: errorText(activity.error) }) : m.sessions_loading()}</span>} />
       )}
-    </Group>
+    </DeskGroup>
   );
 }
 
-/** 一条定时：右边直接开关，只响一次的没有开关；删除在「⋯」里，点两次才删。 */
+/** 一条定时：右边直接开关，只响一次的没有开关；指着这一行才出「⋯」，里面删除，点两次才删。 */
 function AutomationRow({ automation }: { automation: AutomationSummary }) {
   const { busy, turn, remove } = useChangeAutomation(automation.id);
   const [sure, setSure] = useState(false);
   return (
-    <div className="flex min-h-14 items-center gap-3 border-b border-rule py-2.5">
-      <Icon name="clock" className="size-4.5 shrink-0 text-muted" />
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-read leading-5.5" title={automation.title}>
-          {automation.title}
-        </span>
-        <span className="block truncate text-small text-muted">{when(automation)}</span>
-      </span>
+    <DeskRow icon={<Icon name="clock" className="size-4.5 shrink-0 text-muted" />} title={automation.title} desc={when(automation)} className="group">
       <DropdownMenu onOpenChange={() => setSure(false)}>
         <DropdownMenuTrigger asChild>
-          <IconButton name="more" size="sm" label={m.automation_actions({ title: automation.title })} disabled={busy} className="shrink-0 text-muted" />
+          <IconButton name="more" size="sm" label={m.automation_actions({ title: automation.title })} disabled={busy} className="shrink-0 text-muted opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 pointer-coarse:opacity-100" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-40">
           <DropdownMenuItem
@@ -136,6 +137,6 @@ function AutomationRow({ automation }: { automation: AutomationSummary }) {
         </DropdownMenuContent>
       </DropdownMenu>
       {automation.kind === "every" && <Switch checked={isOn(automation)} disabled={busy} label={automation.title} onChange={turn} />}
-    </div>
+    </DeskRow>
   );
 }

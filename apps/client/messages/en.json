@@ -918,5 +918,14 @@
   "bot_mode_approvals": "Approvals",
   "bot_settings_close": "Close settings",
   "bot_skills_count": "{on} of {total} on",
-  "automation_actions": "Actions for “{title}”"
+  "automation_actions": "Actions for “{title}”",
+  "bot_rename": "Click to rename",
+  "bot_model_chat": "Chat model",
+  "bot_tab_knowledge": "Knowledge",
+  "bot_skills_manage": "Manage skills",
+  "bot_skills_shared": "Skills are shared by all assistants. You can turn them off for this one.",
+  "bot_rules": "Rules",
+  "bot_rules_add": "Add",
+  "bot_rules_none": "No rules yet",
+  "bot_rules_hint": "Who it is and how it works. Applies from the next turn. The assistant may also update this."
 }

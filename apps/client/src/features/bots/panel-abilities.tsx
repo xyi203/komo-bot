@@ -11,19 +11,6 @@ const SEARCH_FROM = 8;
 
 export const toggled = (off: readonly string[], name: string, on: boolean) => (on ? off.filter((other) => other !== name) : [...off, name]);
 
-export function SkillRow({ skill, on, busy, onChange }: { skill: { name: string; description?: string | null }; on: boolean; busy: boolean; onChange: (on: boolean) => void }) {
-  return (
-    <SettingsCard>
-      <CardRow
-        inline
-        title={<span className="[overflow-wrap:anywhere]">{skill.name}</span>}
-        desc={skill.description && <span className="line-clamp-2">{skill.description}</span>}
-        control={<Switch checked={on} disabled={busy} label={skill.name} onChange={onChange} />}
-      />
-    </SettingsCard>
-  );
-}
-
 /** 它能用的技能，一行一个开关。默认都能用，全局关着的不列。 */
 export function SkillsPlace({ id, onBack }: { id: string; onBack: () => void }) {
   return (
@@ -48,7 +35,14 @@ function Skills({ detail }: { detail: BotDetail }) {
       )}
       <Group>
         {found.map((skill) => (
-          <SkillRow key={skill.name} skill={skill} on={!detail.skills_off.includes(skill.name)} busy={busy} onChange={(on) => void save({ skills_off: toggled(detail.skills_off, skill.name, on) })} />
+          <SettingsCard key={skill.name}>
+            <CardRow
+              inline
+              title={<span className="[overflow-wrap:anywhere]">{skill.name}</span>}
+              desc={skill.description && <span className="line-clamp-2">{skill.description}</span>}
+              control={<Switch checked={!detail.skills_off.includes(skill.name)} disabled={busy} label={skill.name} onChange={(on) => void save({ skills_off: toggled(detail.skills_off, skill.name, on) })} />}
+            />
+          </SettingsCard>
         ))}
         {!found.length && <p className="m-0 py-4 text-label text-muted">{note}</p>}
       </Group>

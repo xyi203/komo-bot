@@ -918,5 +918,14 @@
   "bot_mode_approvals": "审批",
   "bot_settings_close": "关闭设置",
   "bot_skills_count": "开着 {on} 个，共 {total} 个",
-  "automation_actions": "「{title}」的操作"
+  "automation_actions": "「{title}」的操作",
+  "bot_rename": "点一下改名",
+  "bot_model_chat": "对话用的模型",
+  "bot_tab_knowledge": "知识",
+  "bot_skills_manage": "管理技能",
+  "bot_skills_shared": "技能是所有助手共用的，可以单独给它关掉",
+  "bot_rules": "规则",
+  "bot_rules_add": "添加",
+  "bot_rules_none": "还没有规则",
+  "bot_rules_hint": "它是谁、怎么做事。下一轮对话起生效，它自己也会更新这份。"
 }

@@ -1,53 +1,81 @@
-import { keys, putBotRules, useBotRules, useSkills } from "@komo/api";
-import type { BotDetail, DocumentView } from "@komo/protocol";
+import { keys, putBotRules, useBotRules, useBotSkills, useSkills } from "@komo/api";
+import type { BotDetail, BotSkill, DocumentView } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { IconButton } from "@/components/ui/icon-button";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { serverText } from "@/features/items/model";
 import { Switch, TextInput } from "@/features/settings/controls";
 import { errorText } from "@/lib/errors";
+import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
-import { AboutGroup, DeskAction, DeskGroup, DeskIcon, deskLink, DeskRow } from "./desktop-parts";
+import { References } from "./bot-references";
+import { SkillForm } from "./bot-skill-form";
+import { AboutGroup, DeskAction, DeskDialogHead, DeskGroup, DeskIcon, deskLink, deskNone, DeskRow, deskTextarea } from "./desktop-parts";
 import { toggled } from "./panel-abilities";
 import { useSaveBot } from "./use-save-bot";
 
-/** 电脑的设置页第二个标签：它能用的技能、简介、规则（`SOUL.md`）。 */
+/** 电脑的设置页第二个标签：它能用的技能、参考资料、简介、规则（`SOUL.md`）。 */
 export function Knowledge({ detail }: { detail: BotDetail }) {
   return (
     <>
       <Skills detail={detail} />
+      <References id={detail.id} />
       <AboutGroup id={detail.id} title={m.bot_about()} icon="file" />
       <Rules id={detail.id} />
     </>
   );
 }
 
-const none = "flex min-h-14 items-center justify-center text-body text-faint";
-
-/** 技能是所有 bot 共用的，常有上百个：这里一行写开着几个，点开在弹窗里单独给它开关。全局关着的不列。 */
+/**
+ * 技能：只给它的一个一行，点开就能改；共用的常有上百个，一行写开着几个，点开在弹窗里单独给它开关（全局关着的不列）。
+ * 同名时它用自己的那份。
+ */
 function Skills({ detail }: { detail: BotDetail }) {
   const [open, setOpen] = useState(false);
+  // 正在写的那个；`"new"` 是新建
+  const [editing, setEditing] = useState<BotSkill | "new">();
+  const own = useBotSkills(detail.id);
   const skills = useSkills();
+  const mine = own.data?.skills ?? [];
   const all = skills.data?.skills.filter((skill) => skill.enabled) ?? [];
   const on = all.filter((skill) => !detail.skills_off.includes(skill.name)).length;
+  const error = own.error ?? skills.error;
   return (
-    <DeskGroup title={m.connect_tab_skills()} action={all.length > 0 && <DeskAction onClick={() => setOpen(true)}>{m.bot_skills_manage()}</DeskAction>}>
-      {all.length ? (
-        <button type="button" onClick={() => setOpen(true)} className={deskLink}>
+    <DeskGroup title={m.connect_tab_skills()} action={own.data && <DeskAction onClick={() => setEditing("new")}>{m.bot_skill_add()}</DeskAction>}>
+      {mine.map((skill) => (
+        <button key={skill.name} type="button" onClick={() => setEditing(skill)} className={deskLink}>
           <DeskIcon name="book" />
           <span className="min-w-0 flex-1">
-            <span className="block">{m.bot_skills_count({ on, total: all.length })}</span>
-            <span className="block text-label leading-4.5 text-muted">{m.bot_skills_shared()}</span>
+            <span className="block [overflow-wrap:anywhere]">{skill.name}</span>
+            <span className="line-clamp-2 text-label leading-4.5 text-muted">{skill.description}</span>
           </span>
         </button>
+      ))}
+      {all.length > 0 && (
+        <button type="button" onClick={() => setOpen(true)} className={deskLink}>
+          <DeskIcon name="layers" />
+          <span className="min-w-0 flex-1">
+            <span className="block">{m.bot_skills_shared()}</span>
+            <span className="block text-label leading-4.5 text-muted">{m.bot_skills_count({ on, total: all.length })}</span>
+          </span>
+          <Icon name="right" className="size-4 text-faint" />
+        </button>
+      )}
+      {error ? (
+        <p className={deskNone}>{m.connect_skills_load_error({ message: errorText(error) })}</p>
       ) : (
-        <p className={none}>{skills.isError ? m.connect_skills_load_error({ message: errorText(skills.error) }) : skills.data ? m.connect_skills_none() : m.sessions_loading()}</p>
+        !mine.length && !all.length && <p className={deskNone}>{own.data && skills.data ? m.connect_skills_none() : m.sessions_loading()}</p>
       )}
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent aria-describedby={undefined} className="flex h-[min(720px,calc(100dvh-64px))] w-[min(640px,calc(100vw-32px))] flex-col">
           <SkillList detail={detail} all={all} />
+        </DialogContent>
+      </Dialog>
+      <Dialog open={!!editing} onOpenChange={(next) => !next && setEditing(undefined)}>
+        <DialogContent aria-describedby={undefined} className="w-[min(640px,calc(100vw-32px))] p-4">
+          {editing && <SkillForm id={detail.id} skill={editing === "new" ? undefined : editing} onClose={() => setEditing(undefined)} />}
         </DialogContent>
       </Dialog>
     </DeskGroup>
@@ -62,7 +90,7 @@ function SkillList({ detail, all }: { detail: BotDetail; all: readonly { name: s
   return (
     <>
       <div className="px-4 pt-4">
-        <Head title={m.bot_skills_manage()} />
+        <DeskDialogHead title={m.bot_skills_manage()} />
         <TextInput type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={m.bot_skills_search()} aria-label={m.bot_skills_search()} className="my-3 w-full" />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
@@ -71,20 +99,9 @@ function SkillList({ detail, all }: { detail: BotDetail; all: readonly { name: s
             <Switch checked={!detail.skills_off.includes(skill.name)} disabled={busy} label={skill.name} onChange={(on) => void save({ skills_off: toggled(detail.skills_off, skill.name, on) })} />
           </DeskRow>
         ))}
-        {!found.length && <p className={none}>{m.app_tools_none()}</p>}
+        {!found.length && <p className={deskNone}>{m.app_tools_none()}</p>}
       </div>
     </>
-  );
-}
-
-function Head({ title }: { title: string }) {
-  return (
-    <div className="flex items-center justify-between">
-      <DialogTitle className="m-0 text-section-title font-semibold">{title}</DialogTitle>
-      <DialogClose asChild>
-        <IconButton name="x" label={m.close()} />
-      </DialogClose>
-    </div>
   );
 }
 
@@ -101,7 +118,7 @@ function Rules({ id }: { id: string }) {
           <span className="line-clamp-3 min-w-0 flex-1 whitespace-pre-line [overflow-wrap:anywhere]">{text}</span>
         </button>
       ) : (
-        <p className={none}>{rules.isError ? errorText(rules.error) : rules.data ? m.bot_rules_none() : m.sessions_loading()}</p>
+        <p className={deskNone}>{rules.isError ? errorText(rules.error) : rules.data ? m.bot_rules_none() : m.sessions_loading()}</p>
       )}
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent aria-describedby={undefined} className="w-[min(640px,calc(100vw-32px))] p-4">
@@ -134,14 +151,14 @@ function RulesForm({ id, opened, onClose }: { id: string; opened: DocumentView; 
   };
   return (
     <>
-      <Head title={m.bot_rules()} />
+      <DeskDialogHead title={m.bot_rules()} />
       <p className="mt-1 mb-3 text-label text-muted">{m.bot_rules_hint()}</p>
       <textarea
         autoFocus
         aria-label={m.bot_rules()}
         value={text}
         onChange={(event) => setText(event.target.value)}
-        className="block h-80 w-full resize-none rounded-card bg-surface px-3.5 py-3 text-body leading-5.5 text-text shadow-ring-control outline-none focus:shadow-[0_0_0_2px_var(--color-primary)]"
+        className={cn(deskTextarea, "h-80")}
       />
       {fail && <p role="alert" className="mt-2.5 mb-0 text-label text-negative">{fail}</p>}
       <div className="mt-4 flex justify-end gap-2">

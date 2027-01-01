@@ -117,15 +117,20 @@ fn with_skills(automations: &Automations, job: &CronJob) -> Result<String, CronE
         return Ok(job.prompt.clone());
     }
     let registry = automations.chats.skills.read().expect("skills 注册表");
+    let config = automations.base.snapshot();
+    let bot_dir = crate::bot_files::bot_dir_of(&config, &bot_of_job(&config, job));
+    let own =
+        crate::agent::skills::SkillRegistry::new(vec![crate::bot_files::own::skills_dir(&bot_dir)]);
     let mut text =
         String::from("这个定时任务预载了下面的 skill（SKILL.md 正文），做事时照它们来：\n");
     for name in &job.skills {
-        if registry.is_disabled(name) {
+        let mine = own.inspect(name);
+        if mine.is_none() && registry.is_disabled(name) {
             return Err(CronError::Target(format!(
                 "预载的 skill `{name}` 已停用：在设置里启用，或从这个定时里去掉"
             )));
         }
-        let Some(doc) = registry.inspect(name) else {
+        let Some(doc) = mine.or_else(|| registry.inspect(name)) else {
             return Err(CronError::Target(format!(
                 "找不到预载的 skill `{name}`（skills 目录里没有这个名字）"
             )));

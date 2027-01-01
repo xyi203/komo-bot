@@ -11,6 +11,7 @@ pub(crate) mod bots;
 pub(crate) mod documents;
 pub(crate) mod look_around;
 pub mod migrate;
+pub(crate) mod own;
 pub(crate) mod starter;
 
 use std::sync::Arc;

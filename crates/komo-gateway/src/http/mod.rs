@@ -10,6 +10,7 @@
 pub mod activity;
 pub mod attachments;
 pub mod auth;
+pub mod bot_own;
 pub mod bots;
 pub mod cards;
 pub mod config;
@@ -170,6 +171,20 @@ fn shared_routes() -> Router<Api> {
         .route(
             "/v1/bots/{id}/archived-workers",
             get(bots::archived_workers),
+        )
+        .route("/v1/bots/{id}/skills", get(bot_own::skills))
+        .route(
+            "/v1/bots/{id}/skills/{name}",
+            put(bot_own::put_skill).delete(bot_own::delete_skill),
+        )
+        .route("/v1/bots/{id}/references", get(bot_own::references))
+        .route(
+            "/v1/bots/{id}/references/{name}",
+            put(bot_own::put_reference)
+                .delete(bot_own::delete_reference)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    komo_app::bot_files::own::REFERENCE_LIMIT,
+                )),
         )
         .route("/v1/bots/{id}/documents", get(documents::bot_list))
         .route(

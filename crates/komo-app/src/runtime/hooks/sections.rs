@@ -122,13 +122,9 @@ fn fresh(
     } else {
         Vec::new()
     };
-    let skills_dirs = state
-        .chats()
-        .skills
-        .read()
-        .expect("skills 注册表")
-        .dirs()
-        .iter()
+    let own_skills = crate::bot_files::own::skills_dir(files.dir());
+    let skills_dirs = std::iter::once(&own_skills)
+        .chain(state.chats().skills.read().expect("skills 注册表").dirs())
         .filter(|dir| dir.is_dir())
         .map(|dir| dir.display().to_string())
         .collect();

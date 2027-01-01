@@ -24,6 +24,7 @@ const LAYERS: &[(&str, u8)] = &[
     ("config", 0),
     ("agent", 0),
     ("durable", 0),
+    ("telemetry", 0),
     ("bot_files", 0),
     ("owner_time", 0),
     ("item_manager", 0),

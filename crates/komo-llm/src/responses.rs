@@ -983,7 +983,7 @@ mod tests {
         use crate::telemetry::capture::Capture;
         let capture = Capture::default();
         let _guard = capture.install();
-        let span = crate::telemetry::chat_span("main", "gpt-6.2", None, 1);
+        let span = crate::telemetry::chat_span("main", "gpt-6.2", None, Some(1));
         let _entered = span.enter();
         assemble(&[(
             wire::RESPONSE_COMPLETED,

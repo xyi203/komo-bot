@@ -113,6 +113,8 @@ pub struct RequestOptions<'a> {
     /// 每份快照都要克隆已收到的全部文字、重解析工具参数，逐块造是平方成本；给了间隔就最多每
     /// 间隔一份，中间到的块欠着，到点没有新块也补一份（显示不会停在旧内容上）。不给 = 每块一份。
     pub progress_interval: Option<Duration>,
+    /// 指标里的用途（[`crate::telemetry::role`]）。不给 = 主对话。
+    pub role: Option<&'static str>,
 }
 
 /// 消息里的图片引用 `{mime, path, hash}`（§3.5 第 4 条：base64 不进任何记录）。

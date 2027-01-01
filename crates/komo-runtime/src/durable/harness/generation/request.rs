@@ -74,6 +74,7 @@ impl GenerationTask {
                 revised_from: request.revised_from,
                 // 快照只有 `commit_partials` 每个间隔取一次，多造的直接被覆盖。
                 progress_interval: Some(interval),
+                role: None,
             });
         let sink = latest.clone();
         let mut progress = move |partial: &AssistantMessage| {

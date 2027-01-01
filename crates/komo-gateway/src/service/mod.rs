@@ -296,6 +296,15 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
         }
     });
 
+    let ready = starting.elapsed();
+    for (stage, took) in [
+        ("open", opened),
+        ("assemble", assembled - opened),
+        ("recover", recovered - assembled),
+        ("ready", ready),
+    ] {
+        komo_app::telemetry::startup(stage, took);
+    }
     // 从启动算起，各段走到哪一刻：重启慢了照着它找是哪一段。
     tracing::info!(
         %base_url,
@@ -303,7 +312,7 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
         opened_ms = opened.as_millis() as u64,
         assembled_ms = assembled.as_millis() as u64,
         recovered_ms = recovered.as_millis() as u64,
-        ready_ms = starting.elapsed().as_millis() as u64,
+        ready_ms = ready.as_millis() as u64,
         "Gateway 就绪"
     );
 

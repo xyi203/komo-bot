@@ -1,0 +1,89 @@
+# Grafana 告警规则，放进 provisioning/alerting/。通知发到哪里在 Grafana 的联络点里配。
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: komo
+    folder: komo
+    interval: 1m
+    rules:
+      - uid: komo-down
+        title: komo 没有上报
+        condition: C
+        for: 0m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: 5 分钟没收到 komo 的数据：进程停了、机器断网，或上报没开。
+        labels:
+          service: komo
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: >-
+                absent_over_time(komo_startup_duration{komo_startup_stage="ready"}[5m])
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+      - uid: komo-model-errors
+        title: komo 的模型连续出错
+        condition: C
+        for: 0m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: 过去 10 分钟主对话的模型请求至少失败 3 次，一次都没成功。
+        labels:
+          service: komo
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: >-
+                (sum(((gen_ai_client_operation_duration_count{komo_llm_role="main",error_type!=""} - gen_ai_client_operation_duration_count{komo_llm_role="main",error_type!=""} offset 10m >= 0) or gen_ai_client_operation_duration_count{komo_llm_role="main",error_type!=""})) >= 3) unless (sum(((gen_ai_client_operation_duration_count{komo_llm_role="main",error_type=""} - gen_ai_client_operation_duration_count{komo_llm_role="main",error_type=""} offset 10m >= 0) or gen_ai_client_operation_duration_count{komo_llm_role="main",error_type=""})) > 0)
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+      - uid: komo-slow-commits
+        title: komo 的数据库提交变慢
+        condition: C
+        for: 10m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: 结构提交的 p95 超过 1 秒，已持续 10 分钟。
+        labels:
+          service: komo
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: >-
+                histogram_quantile(0.95, sum by (le) ((komo_durable_commit_duration_bucket{komo_commit_kind="structural"} - komo_durable_commit_duration_bucket{komo_commit_kind="structural"} offset 10m >= 0) or komo_durable_commit_duration_bucket{komo_commit_kind="structural"})) > 1
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }

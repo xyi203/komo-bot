@@ -9,13 +9,18 @@
 //! 两条铁律：**不上报内容**（提示词、回复、工具参数与输出都不进 span 与指标），
 //! **未知不是零**（服务商没报的 token 数不记录，不是记 0）。
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
+use komo_kernel::durable::AssistantMessage;
 use komo_kernel::traits::TurnDriver;
 use komo_kernel::types::model::{ModelConfig, TokenUsage};
 use komo_kernel::types::turn::{LlmError, Round, RoundInput};
 use tracing::field::Empty;
 use tracing::{Instrument, Span};
+
+use crate::model_stream::{ModelRequest, ModelStream, usage_of};
 
 /// `komo.llm.role` 的取值（`docs/observability.md` §3.1）。
 pub mod role {
@@ -45,7 +50,12 @@ pub fn error_type(error: &LlmError) -> String {
 
 /// 一次模型请求的 `chat` span。值只有事后才知道的字段先留空，用 [`finish_chat`]（以及
 /// 适配器里的 [`note_response`]）补。
-pub fn chat_span(role: &'static str, model: &str, effort: Option<&str>, attempt: u32) -> Span {
+pub fn chat_span(
+    role: &'static str,
+    model: &str,
+    effort: Option<&str>,
+    attempt: Option<u32>,
+) -> Span {
     tracing::info_span!(
         "chat",
         gen_ai.operation.name = "chat",
@@ -189,7 +199,7 @@ pub async fn turn(
     attempt: u32,
 ) -> Result<Round, LlmError> {
     let effort = model.effort.as_ref().map(ToString::to_string);
-    let span = chat_span(role, &model.model, effort.as_deref(), attempt);
+    let span = chat_span(role, &model.model, effort.as_deref(), Some(attempt));
     let started = Instant::now();
     let result = driver.next(input).instrument(span.clone()).await;
     match &result {
@@ -209,6 +219,52 @@ pub async fn turn(
         ),
     }
     result
+}
+
+/// 给无状态后端包一层：每次请求留下 `chat` span 与 LLM 指标。取消的请求（future 被丢掉）不记。
+pub struct Measured(pub Arc<dyn ModelStream>);
+
+#[async_trait]
+impl ModelStream for Measured {
+    async fn stream(
+        &self,
+        request: &ModelRequest<'_>,
+        progress: &mut (dyn for<'m> FnMut(&'m AssistantMessage) + Send),
+    ) -> Result<AssistantMessage, LlmError> {
+        let role = request.options.role.unwrap_or(role::MAIN);
+        let model = request.model.model.as_str();
+        let effort = request.model.effort.as_ref().map(ToString::to_string);
+        let span = chat_span(role, model, effort.as_deref(), None);
+        let started = Instant::now();
+        let mut waiting = true;
+        let mut watched = |partial: &AssistantMessage| {
+            // 开头那帧没有内容，不算首字。
+            if waiting && !partial.content.is_empty() {
+                waiting = false;
+                tracing::event!(
+                    target: "komo::metrics",
+                    tracing::Level::DEBUG,
+                    {
+                    histogram.komo.llm.first_chunk.duration = started.elapsed().as_secs_f64(),
+                    gen_ai.request.model = model,
+                    komo.llm.role = role,
+                    }
+                );
+            }
+            progress(partial);
+        };
+        let result = self
+            .0
+            .stream(request, &mut watched)
+            .instrument(span.clone())
+            .await;
+        let elapsed = started.elapsed();
+        match &result {
+            Ok(message) => finish_chat(&span, role, model, elapsed, Ok(&usage_of(message))),
+            Err(error) => finish_chat(&span, role, model, elapsed, Err(&error_type(error))),
+        }
+        result
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

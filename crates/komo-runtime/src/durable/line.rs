@@ -6,9 +6,10 @@
 //! [`Line::commit_to_storage`] 一处。**
 
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use futures_util::future::BoxFuture;
-use tokio::sync::{Mutex as AsyncMutex, watch};
+use tokio::sync::{Mutex as AsyncMutex, MutexGuard, watch};
 
 use komo_kernel::durable::{Seq, Storage, StorageWrite};
 use komo_kernel::traits::Clock;
@@ -234,7 +235,7 @@ impl Line {
         &self,
         f: impl FnOnce() -> BoxFuture<'static, Result<T, DurableError>>,
     ) -> Result<T, DurableError> {
-        let _gate = self.shared.gate.lock().await;
+        let _gate = self.gate("read").await;
         if let Some(failure) = self.failure() {
             return Err(DurableError::Failed(failure.to_string()));
         }
@@ -250,7 +251,7 @@ impl Line {
         scope: Option<TaskScope>,
         f: impl for<'a> FnOnce(&'a mut Tx) -> TxFuture<'a, T> + Send,
     ) -> Result<T, DurableError> {
-        let _gate = self.shared.gate.lock().await;
+        let _gate = self.gate("commit").await;
         self.admit()?;
         let mut tx = Tx::new(self.shared.storage.clone(), self.now_ms(), scope);
         tx.memory = self.shared.memory.get().cloned();
@@ -288,10 +289,37 @@ impl Line {
         writes: &[StorageWrite],
         progress: bool,
     ) -> Result<Seq, komo_kernel::durable::StorageError> {
-        if progress {
-            return self.shared.storage.commit_progress(writes).await;
-        }
-        self.shared.storage.commit(writes).await
+        let started = Instant::now();
+        let result = if progress {
+            self.shared.storage.commit_progress(writes).await
+        } else {
+            self.shared.storage.commit(writes).await
+        };
+        tracing::event!(
+            target: "komo::metrics",
+            tracing::Level::DEBUG,
+            {
+            histogram.komo.durable.commit.duration = started.elapsed().as_secs_f64(),
+            komo.commit.kind = if progress { "progress" } else { "structural" },
+            komo.commit.outcome = if result.is_ok() { "ok" } else { "failed" },
+            }
+        );
+        result
+    }
+
+    /// 排到提交线，记下等了多久。
+    async fn gate(&self, op: &'static str) -> MutexGuard<'_, ()> {
+        let started = Instant::now();
+        let gate = self.shared.gate.lock().await;
+        tracing::event!(
+            target: "komo::metrics",
+            tracing::Level::DEBUG,
+            {
+            histogram.komo.durable.gate.wait = started.elapsed().as_secs_f64(),
+            komo.gate.op = op,
+            }
+        );
+        gate
     }
 
     fn publish(&self, publication: Publication) {

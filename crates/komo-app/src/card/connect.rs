@@ -47,7 +47,7 @@ impl Cards {
         let profile = config.agent.get(&bot);
         if profile.is_some_and(|profile| profile.apps_off.contains(&view.name)) {
             return Err(OperationError::invalid(format!(
-                "用户没让你用 {title}；要用的话，请用户在你的设置页里打开"
+                "用户没让你用 {title}；要用的话，请用户改 bot.toml 的 apps_off"
             )));
         }
         match view.state {

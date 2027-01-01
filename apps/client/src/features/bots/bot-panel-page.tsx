@@ -11,9 +11,8 @@ import { m } from "@/paraglide/messages.js";
 
 /** 资料页往里点的各页（第二、三层），名字对应 `bot-panel.tsx` 里的一个分支。 */
 export type PanelPlace =
-  | { at: "edit" | "avatar" | "automations" | "library" | "skills" | "apps" | "trouble" | "runs" | "mail" }
-  | { at: "automation"; id: string }
-  | { at: "app"; name: string };
+  | { at: "edit" | "avatar" | "automations" | "library" | "skills" | "trouble" | "runs" | "mail" }
+  | { at: "automation"; id: string };
 
 /** 资料页各层共用的顶栏：左边关闭或返回，中间标题，右边一个动作。 */
 export function PanelHeader({ title, left, right }: { title?: string; left: ReactNode; right?: ReactNode }) {

@@ -26,7 +26,7 @@ final class WebController: UIViewController, WKNavigationDelegate, WKUIDelegate,
         configuration.allowsInlineMediaPlayback = true
         // 设备列表里靠它认出是 App。
         configuration.applicationNameForUserAgent = "Mobile/15E148 KomoApp/1"
-        web = WKWebView(frame: .zero, configuration: configuration)
+        web = PageView(frame: .zero, configuration: configuration)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -55,7 +55,12 @@ final class WebController: UIViewController, WKNavigationDelegate, WKUIDelegate,
     override func viewDidLoad() {
         super.viewDidLoad()
         watching = web.observe(\.themeColor) { [weak self] _, _ in
-            DispatchQueue.main.async { self?.setNeedsStatusBarAppearanceUpdate() }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.setNeedsStatusBarAppearanceUpdate()
+                // 键盘的圆角后面露出来的是它，不跟着换的话浅色时是一块黑。
+                self.web.backgroundColor = self.web.themeColor ?? .komoSurface
+            }
         }
         web.configuration.websiteDataStore.httpCookieStore.add(self)
         NotificationCenter.default.addObserver(self, selector: #selector(handOverCookie), name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -159,6 +164,11 @@ final class WebController: UIViewController, WKNavigationDelegate, WKUIDelegate,
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         webView.reload()
     }
+}
+
+private final class PageView: WKWebView {
+    /// 键盘上方那条带上下箭头和对勾的栏，系统给网页输入框加的。
+    override var inputAccessoryView: UIView? { nil }
 }
 
 private extension Data {

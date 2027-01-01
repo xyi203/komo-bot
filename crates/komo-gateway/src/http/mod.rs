@@ -138,6 +138,8 @@ pub fn router(api: Api) -> Router {
         .route("/auth/local", get(auth::local_login))
         // 自己认人：没登录也回 200，只带登录状态。
         .route("/v1/first-screen", get(first_screen::get))
+        // 外部 agent 用它那一轮的凭证来（`docs/acp.md` §6），不是用户的登录。
+        .route(komo_app::runtime::driver::desk::PATH, post(acp::tools))
         // MCP 授权回调自己认人（没登录跳去登录再回来），发起它的凭据与回调的浏览器常常不是同一条。
         .route("/v1/mcp/{name}/oauth/callback", get(mcp::oauth_callback));
     let guarded = shared_routes()

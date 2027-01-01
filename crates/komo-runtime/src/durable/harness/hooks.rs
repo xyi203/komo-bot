@@ -201,6 +201,8 @@ pub struct ToolSet {
     tools: Arc<BTreeMap<String, Arc<dyn Tool>>>,
     surface: AgentSurface,
     pub env: ToolEnv,
+    /// 除 `codemode` 以外能直接调的那一个（[`Self::driven`]）。
+    driver: Option<String>,
     #[cfg(any(test, feature = "test-support"))]
     scripted: bool,
 }
@@ -228,9 +230,23 @@ impl ToolSet {
             tools,
             surface,
             env,
+            driver: None,
             #[cfg(any(test, feature = "test-support"))]
             scripted: false,
         }
+    }
+
+    /// 由外部 agent 驱动的对话（`docs/acp.md` §6）：只有这一个工具，一次调用就是那个 agent 的一整轮。
+    /// 它和别的工具一样先提交意图、重启不重跑；不声明给模型，因为没有模型在挑工具。
+    pub fn driven(tool: Arc<dyn Tool>, env: ToolEnv) -> Self {
+        let name = tool.definition().name;
+        let mut set = Self::new(vec![tool], AgentSurface::new([name.clone()]), env);
+        set.driver = Some(name);
+        set
+    }
+
+    pub(super) fn is_driver(&self, name: &str) -> bool {
+        self.driver.as_deref() == Some(name)
     }
 
     pub fn surface(&self) -> &AgentSurface {
@@ -271,7 +287,7 @@ impl ToolSet {
             if NOT_IN_SCRIPTS.contains(&name) {
                 return None;
             }
-        } else if name != CODEMODE_TOOL {
+        } else if name != CODEMODE_TOOL && !self.is_driver(name) {
             return None;
         }
         self.get(name)

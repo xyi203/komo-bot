@@ -85,10 +85,30 @@ impl Resolved {
         if let Some(effort) = pick_effort {
             model.effort = effort_of(effort);
         }
+        if let Some(agent) = model.driver() {
+            if self.profile.sandbox.is_read_only() && self.is_conversation() {
+                return Err(HookError::NoModel(format!(
+                    "只读的 Bot 不能用 {agent}：换个模型，或者在 Bot 设置里把权限改成「自动」"
+                )));
+            }
+            if self.can_be_driven(config) {
+                model.effort = None;
+            } else {
+                model = config.model.clone();
+            }
+        }
         // 配置没写窗口时用探到的；探测还没回来就是 None。
         model.context_window = windows.effective(&model);
 
         Ok(model)
+    }
+
+    /// 外部 agent 只驱动用户直接说话的对话（`docs/acp.md` §6）：定时的、派出去的任务没人盯着，沙箱任务的代码
+    /// 副本它不能进，都还用普通模型。
+    fn can_be_driven(&self, config: &ConfigSnapshot) -> bool {
+        let boxed = config.execution.task_sandbox
+            && komo_tools::jail::root_of(&config.start_only.data_dir, &self.workspace).is_some();
+        self.is_conversation() && !self.is_look_around() && !boxed
     }
 
     /// 这一轮此刻用的模型，和还能换到的备用模型的名字（`[model.<alias>] fallback`）。这条 Run 已经
@@ -110,9 +130,18 @@ impl Resolved {
         Ok((fallback, None))
     }
 
-    /// 下一轮用的模型 alias（网页模型胶囊显示的）：会话自己的选择 → 任务给的 → fork 父的 →
-    /// Agent 的（不在目录里就是默认 bot 的）。
+    /// 下一轮用的模型 alias（网页模型胶囊显示的）；外部 agent 驱动不了的会话显示实际顶上的那个。
     pub fn next_alias(&self, config: &ConfigSnapshot) -> String {
+        let alias = self.picked_alias(config);
+        let driven = config.model_catalog.completion(&alias);
+        if driven.is_some_and(|model| model.driver().is_some()) && !self.can_be_driven(config) {
+            return alias_of(config, &config.model).unwrap_or(alias);
+        }
+        alias
+    }
+
+    /// 会话自己的选择 → 任务给的 → fork 父的 → Agent 的（不在目录里就是默认 bot 的）。
+    fn picked_alias(&self, config: &ConfigSnapshot) -> String {
         if let Some(alias) = self
             .doc
             .as_ref()
@@ -161,7 +190,7 @@ impl Resolved {
                 .expect("fork parent")
                 .model(windows, config)?,
             // fresh 任务：Agent 的默认模型。
-            Some(_) => profile_model(config, &self.profile),
+            Some(_) => worker_model(config, &self.profile),
             // 对话：sticky 的 `komo.agent.model`，没有就 Profile 的。
             None => match pick_model {
                 Some(alias) => {
@@ -404,7 +433,7 @@ pub(crate) fn catalog_model(
 ///
 /// **不因为一个写错的 alias 让输入失败**：那会把一次配置笔误变成一条丢掉的输入。解析不出来时
 /// 说清楚是哪个 alias，然后按主模型跑。
-pub(crate) fn profile_model(config: &ConfigSnapshot, profile: &AgentProfile) -> ModelConfig {
+fn profile_model(config: &ConfigSnapshot, profile: &AgentProfile) -> ModelConfig {
     let mut model = match config.model_catalog.completion(&profile.model) {
         Some(model) => model.clone(),
         None => {
@@ -421,6 +450,15 @@ pub(crate) fn profile_model(config: &ConfigSnapshot, profile: &AgentProfile) -> 
         model.effort = Some(effort.clone());
     }
     model
+}
+
+/// 派出去的任务默认用的模型：同上，只是外部 agent 换成主模型。
+pub(crate) fn worker_model(config: &ConfigSnapshot, profile: &AgentProfile) -> ModelConfig {
+    let model = profile_model(config, profile);
+    match model.driver() {
+        Some(_) => config.model.clone(),
+        None => model,
+    }
 }
 
 /// 这个 Job 的完整模型配置在当前 `model_catalog` 里叫什么（`komo.agent.model` 只认 alias）。

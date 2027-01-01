@@ -91,7 +91,7 @@ Gateway 持有模型连接、数据库与提交线、工具环境和运行状态
 **Bot 的四个工具。** 在 codemode 脚本里用 `tools.*` 调，代码在 `komo-app/src/runtime/bot_tools/`，规则仍在各业务模块里。
 调用方是谁由执行引擎给，脚本改不了。沙箱里的写代码任务（`docs/sandbox.md`）没有这几个工具，「主动看看」只能用 `item` 的 list / suggest 和 `task` 的 list。
 文档和注释里写 `task.start` 指 `tools.task({ action: "start", … })`。
-设置页「模型」里打开了别的 agent 时还有 `tools.agent`，把活交给这台机器上的别的 agent（`docs/acp.md`）。
+设置页「模型」里打开了别的 agent 时还有 `tools.agent`，把活交给这台机器上的别的 agent（`docs/acp.md`）。也可以让它直接驱动 Bot，那时没有 `codemode`，一轮就是一次 `agent_turn`（同上 §6）。
 
 | 工具 | 动作 | 取代的命令 |
 | --- | --- | --- |

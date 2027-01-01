@@ -53,6 +53,25 @@ pub struct Turn {
     pub session: Option<String>,
     pub prompt: String,
     pub timeout: Duration,
+    pub setup: Setup,
+}
+
+/// 这段会话要带上的东西；都不给就用 agent 自己的。
+#[derive(Debug, Clone, Default)]
+pub struct Setup {
+    /// 接在它自己的系统提示后面。不支持的 agent 在开新会话时写在第一句话前面。
+    pub system: Option<String>,
+    /// 它自己的模型编号。
+    pub model: Option<String>,
+    pub server: Option<Server>,
+}
+
+/// 给它用的一台 MCP 服务器（HTTP）。
+#[derive(Debug, Clone)]
+pub struct Server {
+    pub name: String,
+    pub url: String,
+    pub token: String,
 }
 
 /// agent 动手之前的一次询问。
@@ -95,6 +114,8 @@ pub enum Ended {
 pub struct Outcome {
     pub session: String,
     pub text: String,
+    /// 它动手的每一步，它自己起的标题。
+    pub steps: Vec<String>,
     pub ended: Ended,
 }
 
@@ -103,6 +124,9 @@ pub enum AcpError {
     /// 话还没交给 agent，确定什么都没做。
     #[error("{0}")]
     NotStarted(String),
+    /// 要接着说的会话它打不开了；同样什么都没做，可以开新的。
+    #[error("{0}")]
+    SessionLost(String),
     /// 话已经交出去了，说不清做到哪。
     #[error("{message}")]
     Interrupted { session: String, message: String },
@@ -149,16 +173,20 @@ pub async fn run_turn(
     result
 }
 
-/// 起一次、开个空会话就收掉：看它会不会说 ACP、登录了没有。
-pub async fn check(launch: &Launch, cwd: &Path) -> Result<(), AcpError> {
+/// 起一次、开个空会话就收掉：看它会不会说 ACP、登录了没有。返回它报的模型编号。
+pub async fn check(launch: &Launch, cwd: &Path) -> Result<Vec<String>, AcpError> {
     let (mut agent, _) = Agent::start(launch, cwd)?;
     let deadline = Instant::now() + SETUP_TIMEOUT;
     let opened = match agent.greet(deadline).await {
-        Ok(can) => agent.open(&can, cwd, None, deadline).await,
+        Ok(can) => {
+            agent
+                .open(&can, cwd, None, &Setup::default(), deadline)
+                .await
+        }
         Err(failure) => Err(failure),
     };
     let result = match opened {
-        Ok(_) => Ok(()),
+        Ok((_, opened)) => Ok(models(&opened).0),
         Err(failure) => Err(agent.explain((None, failure)).await),
     };
     agent.stop().await;
@@ -167,6 +195,8 @@ pub async fn check(launch: &Launch, cwd: &Path) -> Result<(), AcpError> {
 
 /// 一次请求没成。
 enum Failure {
+    /// 旧会话接不上。
+    Lost(String),
     /// agent 回了错误。
     Refused {
         code: i64,
@@ -197,6 +227,7 @@ struct Heard<'a> {
     session: &'a str,
     cwd: &'a Path,
     text: String,
+    steps: Vec<String>,
     /// 上一段话之后它动过手，下一段另起一段。
     paragraph: bool,
     stopped: Option<String>,
@@ -315,10 +346,21 @@ impl Agent {
     ) -> Result<Outcome, (Option<String>, Failure)> {
         let setup = |failure| (None, failure);
         let can = self.greet(deadline).await.map_err(setup)?;
-        let session = self
-            .open(&can, &turn.cwd, turn.session.as_ref(), deadline)
+        let (session, opened) = self
+            .open(
+                &can,
+                &turn.cwd,
+                turn.session.as_ref(),
+                &turn.setup,
+                deadline,
+            )
             .await
             .map_err(setup)?;
+        if let Some(model) = &turn.setup.model {
+            self.choose(&session, model, &opened, deadline)
+                .await
+                .map_err(setup)?;
+        }
         sink.write_stderr(format!("[{} 会话 {session}]\n", self.name).as_bytes())
             .await
             .map_err(|error| setup(Failure::Sink(error.to_string())))?;
@@ -329,17 +371,24 @@ impl Agent {
             session: &session,
             cwd: &turn.cwd,
             text: String::new(),
+            steps: Vec::new(),
             paragraph: false,
             stopped: None,
         };
+        let text = match &turn.setup.system {
+            Some(system) if turn.session.is_none() && !appends_system(&can) => {
+                format!("{system}\n\n---\n\n{}", turn.prompt)
+            }
+            _ => turn.prompt.clone(),
+        };
         let prompt = json!({
             "sessionId": session,
-            "prompt": [{ "type": "text", "text": turn.prompt }],
+            "prompt": [{ "type": "text", "text": text }],
         });
         let answer = self
             .request("session/prompt", prompt, deadline, Some(&mut heard))
             .await;
-        let (text, stopped) = (heard.text, heard.stopped);
+        let (text, steps, stopped) = (heard.text, heard.steps, heard.stopped);
         let ended = match (stopped, answer) {
             // 叫停之后它怎么收的尾都一样。
             (Some(reason), _) => Ended::Stopped(reason),
@@ -355,54 +404,107 @@ impl Agent {
         Ok(Outcome {
             session,
             text,
+            steps,
             ended,
         })
     }
 
-    /// 开新会话，或者接上旧的。
+    /// 开新会话，或者接上旧的。返回会话编号和它的答复（里面有能用的模型）。
     async fn open(
         &mut self,
         can: &Value,
         cwd: &Path,
         session: Option<&String>,
+        setup: &Setup,
         deadline: Instant,
-    ) -> Result<String, Failure> {
+    ) -> Result<(String, Value), Failure> {
         let deadline = deadline.min(Instant::now() + SETUP_TIMEOUT);
+        let mut params = json!({ "cwd": cwd, "mcpServers": [] });
+        let mut meta = json!({});
+        if let Some(server) = &setup.server
+            && can["mcpCapabilities"]["http"] == true
+        {
+            params["mcpServers"] = json!([{
+                "type": "http",
+                "name": server.name,
+                "url": server.url,
+                "headers": [{
+                    "name": "Authorization",
+                    "value": format!("Bearer {}", server.token),
+                }],
+            }]);
+            // agy 默认等用到了才去列工具，那样它不知道有哪些。
+            meta["eagerMcpServers"] = json!([server.name]);
+        }
+        if let Some(system) = &setup.system {
+            meta["systemPrompt"] = json!({ "append": system });
+        }
+        if appends_system(can) && meta != json!({}) {
+            params["_meta"] = json!({ "antigravity": meta });
+        }
         let Some(session) = session else {
-            let opened = self
-                .request(
-                    "session/new",
-                    json!({ "cwd": cwd, "mcpServers": [] }),
-                    deadline,
-                    None,
-                )
-                .await?;
-            return opened["sessionId"]
-                .as_str()
-                .map(str::to_owned)
-                .ok_or(Failure::Refused {
-                    code: 0,
-                    message: "开了会话却没给编号".into(),
-                });
+            let opened = self.request("session/new", params, deadline, None).await?;
+            let session =
+                opened["sessionId"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or(Failure::Refused {
+                        code: 0,
+                        message: "开了会话却没给编号".into(),
+                    })?;
+            return Ok((session, opened));
         };
         let method = if can["sessionCapabilities"]["resume"].is_object() {
             "session/resume"
         } else if can["loadSession"] == true {
             "session/load"
         } else {
+            return Err(Failure::Lost(
+                "它不支持接着以前的会话说，去掉 session 开一个新的".into(),
+            ));
+        };
+        params["sessionId"] = json!(session);
+        match self.request(method, params, deadline, None).await {
+            Ok(opened) => Ok((session.clone(), opened)),
+            Err(Failure::Refused { code, message }) if code != AUTH_REQUIRED => {
+                Err(Failure::Lost(message))
+            }
+            Err(failure) => Err(failure),
+        }
+    }
+
+    /// 换成指定的模型；已经是它就不动。
+    async fn choose(
+        &mut self,
+        session: &str,
+        model: &str,
+        opened: &Value,
+        deadline: Instant,
+    ) -> Result<(), Failure> {
+        let (known, current) = models(opened);
+        if current.as_deref() == Some(model) {
+            return Ok(());
+        }
+        if !known.iter().any(|known| known == model) {
             return Err(Failure::Refused {
                 code: 0,
-                message: "它不支持接着以前的会话说，去掉 session 开一个新的".into(),
+                message: format!("没有 {model} 这个模型"),
             });
+        }
+        let (method, params) = if opened["models"].is_object() {
+            (
+                "session/set_model",
+                json!({ "sessionId": session, "modelId": model }),
+            )
+        } else {
+            (
+                "session/set_config_option",
+                json!({ "sessionId": session, "configId": "model", "value": model }),
+            )
         };
-        self.request(
-            method,
-            json!({ "sessionId": session, "cwd": cwd, "mcpServers": [] }),
-            deadline,
-            None,
-        )
-        .await?;
-        Ok(session.clone())
+        let deadline = deadline.min(Instant::now() + SETUP_TIMEOUT);
+        self.request(method, params, deadline, None).await?;
+        Ok(())
     }
 
     /// 发一个请求，等到它的答复。等的时候 agent 发来的通知和询问交给 `heard`；没有 `heard` 就是还没
@@ -511,6 +613,9 @@ impl Agent {
             } => format!(
                 "{name} 还没登录（{message}）。登录要用户自己来：在跑 Komo 的机器上用它自己的命令"
             ),
+            Failure::Lost(message) => {
+                return AcpError::SessionLost(format!("{name} 接不上这个会话：{message}"));
+            }
             Failure::Refused { message, .. } => format!("{name} 不接受：{message}"),
             Failure::TimedOut => format!("{name} 一直没有回应"),
             Failure::Sink(message) => format!("{name} 的输出存不下来：{message}"),
@@ -577,10 +682,17 @@ impl Heard<'_> {
                 self.sink.write_stdout(chunk.as_bytes()).await
             }
             Some("tool_call") => {
+                // 正在看的人看到的是两路按先后混在一起的，步骤要自己占一行。
+                let start = if self.paragraph || self.text.is_empty() {
+                    ""
+                } else {
+                    "\n"
+                };
                 self.paragraph = true;
                 let title = update["title"].as_str().unwrap_or("（没写在做什么）");
+                self.steps.push(title.to_owned());
                 self.sink
-                    .write_stderr(format!("· {title}\n").as_bytes())
+                    .write_stderr(format!("{start}· {title}\n").as_bytes())
                     .await
             }
             _ => Ok(()),
@@ -612,6 +724,37 @@ impl Heard<'_> {
             }
         }
     }
+}
+
+/// 会不会把给的一段接在自己的系统提示后面（目前只认 agy 的写法）。
+fn appends_system(can: &Value) -> bool {
+    can["_meta"]["antigravity"]["systemPrompt"]["append"] == true
+}
+
+/// 开会话的答复里能用的模型编号和当前的那个：老写法是 `models`，新写法是一个叫 `model` 的配置项。
+fn models(opened: &Value) -> (Vec<String>, Option<String>) {
+    let text = |value: &Value| value.as_str().map(str::to_owned);
+    let list = |items: &Value, key: &str| -> Vec<String> {
+        let items = items.as_array().into_iter().flatten();
+        items.filter_map(|item| text(&item[key])).collect()
+    };
+    if opened["models"].is_object() {
+        let models = &opened["models"];
+        return (
+            list(&models["availableModels"], "modelId"),
+            text(&models["currentModelId"]),
+        );
+    }
+    let mut options = opened["configOptions"].as_array().into_iter().flatten();
+    let Some(option) = options.find(|option| option["id"] == "model") else {
+        return (Vec::new(), None);
+    };
+    // 选项可能分组，组里才是能选的值。
+    let mut known = list(&option["options"], "value");
+    for group in option["options"].as_array().into_iter().flatten() {
+        known.extend(list(&group["options"], "value"));
+    }
+    (known, text(&option["currentValue"]))
 }
 
 /// 从 `toolCall` 里读出它要做什么。命令在 `rawInput` 里，各家的键名不一样。

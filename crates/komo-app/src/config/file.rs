@@ -847,7 +847,8 @@ pub(super) fn assemble(
         ),
     };
 
-    let model_catalog = assemble_catalog(file.model_providers, file.model, &sources.config)?;
+    let mut model_catalog = assemble_catalog(file.model_providers, file.model, &sources.config)?;
+    add_agents(&mut model_catalog, &file.acp.agents);
     let (agents, _bot_paths, bot_unknown) =
         super::bots::load_bots(&data_dir.join("bots"), &data_dir)?;
     if agents.is_empty() {
@@ -873,11 +874,14 @@ pub(super) fn assemble(
     let model = agent
         .get(&agent.default_bot)
         .and_then(|profile| model_catalog.completion(&profile.model))
+        // 起标题、压缩、后台任务这些都用它，外部 agent 驱动不了这些。
+        .filter(|model| model.driver().is_none())
         .or_else(|| {
             model_catalog
                 .entries
                 .values()
-                .find_map(CatalogModel::completion)
+                .filter_map(CatalogModel::completion)
+                .find(|model| model.driver().is_none())
         })
         .cloned()
         .ok_or_else(|| ConfigError::Missing {
@@ -922,6 +926,33 @@ pub(super) fn assemble(
         },
         bot_unknown,
     ))
+}
+
+/// 开着的外部 agent 也进模型目录，Bot 像选模型一样选它（`docs/acp.md` §6）：`<agent>` 用它自己的默认模型，
+/// `<agent>/<模型>` 指定一个。用户写了同名的 `[model.<alias>]` 就以用户的为准。
+fn add_agents(catalog: &mut ModelCatalog, agents: &BTreeMap<String, AcpAgentConfig>) {
+    for (agent, config) in agents.iter().filter(|(_, config)| config.enabled) {
+        let models = config.models.iter().map(String::as_str);
+        for model in std::iter::once("").chain(models) {
+            let alias = agent_alias(agent, model);
+            catalog
+                .entries
+                .entry(alias.clone())
+                .or_insert(CatalogModel::Completion {
+                    name: alias,
+                    model_provider: Some(agent.clone()),
+                    fallback: None,
+                    config: ModelConfig::driven_by(agent, model),
+                });
+        }
+    }
+}
+
+pub(super) fn agent_alias(agent: &str, model: &str) -> String {
+    match model {
+        "" => agent.to_owned(),
+        model => format!("{agent}/{model}"),
+    }
 }
 
 /// 每个 bot 自己连的应用（`bot.toml` 的 `own_apps`）各成一台服务器：设置照抄全局那台，名字不同，登录就各存各的。

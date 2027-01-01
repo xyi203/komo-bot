@@ -549,7 +549,9 @@ async fn ask_model(
     let model = automations
         .base
         .completion_model(&profile.model)
-        .unwrap_or_else(|_| automations.base.snapshot().model.clone());
+        .ok()
+        .filter(|model| model.driver().is_none())
+        .unwrap_or_else(|| automations.base.snapshot().model.clone());
     let request = TurnRequest {
         session: SessionId::from_raw(format!("tidy-up:{agent}")),
         run: RunId::from_raw(format!("tidy-up:{agent}:{}", now_ms(automations))),

@@ -20,4 +20,4 @@ pub(crate) mod surface;
 pub mod windows;
 
 pub use resolved::{Resolved, resolve};
-pub(crate) use resolved::{alias_of, catalog_model, profile_model};
+pub(crate) use resolved::{alias_of, catalog_model, worker_model};

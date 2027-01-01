@@ -7,6 +7,7 @@ use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
 use komo_kernel::protocol::config::AcpAgentConfig;
+use komo_kernel::protocol::http::AcpCheckResponse;
 use komo_kernel::traits::{OutputWriter, Tool};
 use komo_kernel::types::ids::OperationId;
 use komo_kernel::types::plan::{ExecutionPlan, Operation, PlanVersions, RecoveryMode};
@@ -14,20 +15,20 @@ use komo_kernel::types::refs::ToolResultStatus;
 use komo_kernel::types::tool::{
     ToolContext, ToolDefinition, ToolError, ToolExposure, ToolNamespace, ToolOutput,
 };
-use komo_tools::acp::{self, AcpError, Answer, Ended, Gate, Launch, Permission, Turn};
+use komo_tools::acp::{self, AcpError, Answer, Ended, Gate, Launch, Permission, Setup, Turn};
 use komo_tools::tools::bash::base_environment;
 use komo_tools::tools::process::ChildRegistration;
 use komo_tools::tools::{normalized, parse_args, paths};
 use serde::{Deserialize, Serialize};
 
 use super::assemble::AppSlot;
-use super::guard;
+use super::guard::{self, Asked};
 use crate::App;
 use crate::agent::AGENT_TOOL;
 use crate::error::OperationError;
 
 /// 计划里的服务名。带点号，和用户起的 MCP 服务器名撞不上。
-const SERVER: &str = "komo.acp";
+pub(super) const SERVER: &str = "komo.acp";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -79,7 +80,7 @@ fn listed(app: &App) -> String {
     agents.collect::<Vec<_>>().join("、")
 }
 
-fn configured(app: &App, name: &str) -> Result<AcpAgentConfig, ToolError> {
+pub(super) fn configured(app: &App, name: &str) -> Result<AcpAgentConfig, ToolError> {
     let config = app.snapshot();
     config
         .acp
@@ -91,7 +92,7 @@ fn configured(app: &App, name: &str) -> Result<AcpAgentConfig, ToolError> {
         })
 }
 
-fn launch(
+pub(super) fn launch(
     app: &App,
     name: &str,
     config: AcpAgentConfig,
@@ -115,15 +116,29 @@ fn launch(
     })
 }
 
-/// 起一次、开个空会话，看它能不能用；`None` = 能用。设置页加完、打开时试一下。
-pub async fn problem(app: &App, name: &str) -> Option<String> {
+/// 起一次、开个空会话，看它能不能用、有哪些模型。设置页加完、打开时试一下。
+pub async fn check(app: &App, name: &str) -> AcpCheckResponse {
     let config = app.snapshot();
-    let agent = config.acp.get(name)?.clone();
-    let started = match launch(app, name, agent, None) {
-        Ok(launch) => acp::check(&launch, &config.paths.workspaces_dir).await,
-        Err(error) => return Some(error.to_string()),
+    // 没打开的也能试，所以不走 [`configured`]。
+    let Some(agent) = config.acp.get(name).cloned() else {
+        return AcpCheckResponse::default();
     };
-    started.err().map(|error| error.to_string())
+    let found = match launch(app, name, agent, None) {
+        Ok(launch) => acp::check(&launch, &config.paths.workspaces_dir)
+            .await
+            .map_err(|error| error.to_string()),
+        Err(error) => Err(error.to_string()),
+    };
+    match found {
+        Ok(models) => AcpCheckResponse {
+            problem: None,
+            models,
+        },
+        Err(problem) => AcpCheckResponse {
+            problem: Some(problem),
+            models: Vec::new(),
+        },
+    }
 }
 
 /// 它动手之前来问，按 Komo 自己的规则答。
@@ -136,7 +151,19 @@ struct Rules<'a> {
 #[async_trait]
 impl Gate for Rules<'_> {
     async fn answer(&self, request: Permission) -> Answer {
-        guard::agent_asks(self.app, self.ctx, self.agent, request).await
+        match guard::agent_asks(self.app, self.ctx, self.agent, request).await {
+            Asked::Allow => Answer::Allow,
+            Asked::Waiting {
+                title,
+                detail,
+                card,
+            } => Answer::Stop(format!(
+                "{title}，还没做：{detail}\n卡片 #{card} 已经给用户了，不用再问一遍，也不要替它做或让它换个写法。\
+                 别的事能做的接着做，做完就结束这一轮；用户点了会叫醒你，同意了就带上 session 告诉它\
+                 「用户同意了，把刚才那一步一字不差地再做一次，然后接着做完」"
+            )),
+            Asked::Refused(why) => Answer::Stop(why),
+        }
     }
 }
 
@@ -252,6 +279,7 @@ impl Tool for AgentTool {
             session: args.session,
             prompt: args.prompt,
             timeout: ctx.call_timeout,
+            setup: Setup::default(),
         };
         let rules = Rules {
             app: &app,
@@ -262,7 +290,9 @@ impl Tool for AgentTool {
             acp::run_turn(&launch, &turn, &rules, sink)
                 .await
                 .map_err(|error| match error {
-                    AcpError::NotStarted(message) => ToolError::Failed { message },
+                    AcpError::NotStarted(message) | AcpError::SessionLost(message) => {
+                        ToolError::Failed { message }
+                    }
                     AcpError::Interrupted { session, message } => ToolError::Uncertain {
                         message: format!(
                             "{message}。它可能已经做了一部分，先核对再决定；会话是 {session}"

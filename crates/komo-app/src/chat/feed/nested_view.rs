@@ -19,13 +19,16 @@ use komo_kernel::traits::ToolOutputStore;
 use komo_kernel::types::ids::{RunId, SessionId, ToolCallId};
 use komo_kernel::types::refs::OutputRef;
 use komo_kernel::types::status::ToolCallState;
-use komo_runtime::durable::harness::live::{LiveState, NestedToolSlot, SlotStatus, live_address};
+use komo_runtime::durable::harness::live::{
+    LiveState, NestedToolSlot, SlotStatus, ToolSlot, live_address,
+};
 use komo_runtime::durable::harness::nested::{NestedDoc, nested_address};
 use komo_store::{FileToolOutputStore, SessionPaths};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::super::sessions::tree::load_tree;
+use crate::agent::TURN_TOOL;
 
 /// 这些 entry 里要读外层结果的那几条（codemode 的结果 entry）与它们的输出引用。
 pub fn wanted<'a>(entries: impl IntoIterator<Item = &'a EntryRecord>) -> Vec<(EntryId, OutputRef)> {
@@ -163,12 +166,35 @@ pub fn views(
             None => out.push(((*call).to_owned(), vec![raw])),
         }
     }
+    for slot in live.tools.iter().flatten() {
+        if slot.name == TURN_TOOL && slot.status == SlotStatus::Running {
+            out.push((slot.call_id.clone(), agent_steps(slot)));
+        }
+    }
     out.into_iter()
         .map(|(call, calls)| {
             let calls = calls_of(&json!({ "calls": calls })).unwrap_or_default();
             (call, calls)
         })
         .collect()
+}
+
+/// 外部 agent 这一轮动手的每一步（`docs/acp.md` §6），从它输出尾巴里的 `· 标题` 认；最后一步当作还在做。
+fn agent_steps(slot: &ToolSlot) -> Vec<Value> {
+    let output = slot.output.as_deref().unwrap_or_default();
+    let titles: Vec<&str> = (output.lines())
+        .filter_map(|line| line.strip_prefix("· "))
+        .collect();
+    let last = titles.len();
+    let steps = titles.iter().zip(1..).map(|(title, nth)| {
+        let state = if nth == last {
+            ToolCallState::Started
+        } else {
+            ToolCallState::Completed
+        };
+        json!({ "id": format!("s{nth}"), "tool": title, "state": state })
+    });
+    steps.collect()
 }
 
 /// 一个子调用的视图（未归一）。状态与历史同一个判定：结果写进成员之前看槽位，之后看结果。
@@ -202,6 +228,12 @@ fn view_value(key: &str, slot: &NestedToolSlot, doc: Option<&NestedDoc>) -> Valu
     value
 }
 
+/// 此刻有没有要直播的子调用，或外部 agent 的步骤。
+pub fn has_steps(live: &LiveState) -> bool {
+    let scripted = live.nested_tools.iter().flatten().next().is_some();
+    scripted || live.tools.iter().flatten().any(|s| s.name == TURN_TOOL)
+}
+
 /// 重连时的直播快照：这个 Session 每个 conversation 当前还在跑的 codemode 调用的子调用。
 pub async fn snapshot(storage: &dyn Storage, session: &str) -> Vec<NestedFrame> {
     let tree = match load_tree(storage, session).await {
@@ -220,7 +252,7 @@ pub async fn snapshot(storage: &dyn Storage, session: &str) -> Vec<NestedFrame> 
         let Ok(live) = LiveState::deserialize(&record.value) else {
             continue;
         };
-        if live.nested_tools.as_deref().is_none_or(<[_]>::is_empty) {
+        if !has_steps(&live) {
             continue;
         }
         frames.extend(LiveNested::default().update(storage, &live).await);
@@ -232,7 +264,7 @@ pub async fn snapshot(storage: &dyn Storage, session: &str) -> Vec<NestedFrame> 
 mod tests {
     use super::*;
     use komo_kernel::durable::SubmissionId;
-    use komo_runtime::durable::harness::live::{RunControl, ToolSlot};
+    use komo_runtime::durable::harness::live::RunControl;
     use komo_runtime::durable::harness::nested::NestedResult;
 
     fn slot(call: &str, name: &str, task: u64, status: SlotStatus) -> ToolSlot {
@@ -278,6 +310,31 @@ mod tests {
             arguments,
             result,
         }
+    }
+
+    #[test]
+    fn a_running_agent_turn_shows_its_steps_and_a_finished_one_leaves_them_to_the_result() {
+        let mut state = live(Vec::new());
+        let mut turn = slot("t1", TURN_TOOL, 9, SlotStatus::Running);
+        turn.output = Some("[agy 会话 s1]\n· 读 a.rs\n看完了。\n· 跑测试\n".into());
+        state.tools = Some(vec![turn.clone()]);
+        let seen = views(&state, &HashMap::new());
+        assert_eq!(seen[0].0, "t1");
+        let steps: Vec<_> = seen[0]
+            .1
+            .iter()
+            .map(|step| (step.tool.as_str(), step.state))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                ("读 a.rs", ToolCallState::Completed),
+                ("跑测试", ToolCallState::Started)
+            ]
+        );
+        turn.status = SlotStatus::Done;
+        state.tools = Some(vec![turn]);
+        assert!(views(&state, &HashMap::new()).is_empty());
     }
 
     #[test]

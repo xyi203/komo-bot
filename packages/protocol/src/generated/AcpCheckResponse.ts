@@ -3,4 +3,8 @@
 /**
  * `POST /v1/acp/{name}/check`：真的起一次，看它会不会说 ACP、登录了没有。`problem` 没有就是能用。
  */
-export type AcpCheckResponse = { problem?: string, };
+export type AcpCheckResponse = { problem?: string, 
+/**
+ * 它报的模型编号；不报的是空的。
+ */
+models: Array<string>, };

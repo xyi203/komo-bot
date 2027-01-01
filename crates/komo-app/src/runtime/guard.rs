@@ -9,7 +9,7 @@ use komo_kernel::types::ContentHash;
 use komo_kernel::types::plan::{ExecutionPlan, Operation};
 use komo_kernel::types::refs::ToolResultStatus;
 use komo_kernel::types::tool::{ToolContext, ToolError, ToolOutput};
-use komo_tools::acp::{Answer, Permission, quote};
+use komo_tools::acp::{Permission, quote};
 use komo_tools::tools::paths::real_path;
 use komo_tools::tools::protect::Protected;
 use serde_json::json;
@@ -19,6 +19,19 @@ use crate::app::protected_paths;
 use crate::card::shell::{self, Place, Risk};
 use crate::card::{Ask, NewRule, Verdict, app_title, readonly, tool_rule, verb};
 use crate::error::OperationError;
+
+/// 别的 agent 来问，问出来的结果。
+pub(super) enum Asked {
+    Allow,
+    /// 出了卡片等用户点。
+    Waiting {
+        title: String,
+        detail: String,
+        card: String,
+    },
+    /// 不能做，或者没能问成。
+    Refused(String),
+}
 
 struct Need {
     title: String,
@@ -92,7 +105,7 @@ pub(super) async fn agent_asks(
     ctx: &ToolContext,
     agent: &str,
     request: Permission,
-) -> Answer {
+) -> Asked {
     let need = match (&request.command, request.kind.as_str()) {
         (Some(command), _) => command_need(app, command, &request.cwd, ctx),
         (None, "read" | "search" | "fetch" | "think") => None,
@@ -119,12 +132,12 @@ pub(super) async fn agent_asks(
         for path in &request.paths {
             let real = real_path(path);
             if let Err(error) = real.and_then(|path| protected.check(&path)) {
-                return Answer::Stop(format!("它要改的文件不能改：{error}"));
+                return Asked::Refused(format!("它要改的文件不能改：{error}"));
             }
         }
     }
     let Some(mut need) = need else {
-        return Answer::Allow;
+        return Asked::Allow;
     };
     need.title = format!("{agent} 要{}", need.title);
     // Bot 自己的同一条命令另算：用户允许的是这个 agent 做。
@@ -133,13 +146,13 @@ pub(super) async fn agent_asks(
     // 同一次调用里它可能来问好几回，一次允许只管一回。
     let call = format!("{}:{}", ctx.call, request.call);
     match ask(app, ctx, call, need).await {
-        Ok(Verdict::Pass) => Answer::Allow,
-        Ok(Verdict::Waiting { card }) => Answer::Stop(format!(
-            "{title}，还没做：{detail}\n卡片 #{card} 已经给用户了，不用再问一遍，也不要替它做或让它换个写法。\
-             别的事能做的接着做，做完就结束这一轮；用户点了会叫醒你，同意了就带上 session 告诉它\
-             「用户同意了，把刚才那一步一字不差地再做一次，然后接着做完」"
-        )),
-        Err(message) => Answer::Stop(format!("{title}，没能问用户，没有做：{message}")),
+        Ok(Verdict::Pass) => Asked::Allow,
+        Ok(Verdict::Waiting { card }) => Asked::Waiting {
+            title,
+            detail,
+            card: card.to_string(),
+        },
+        Err(message) => Asked::Refused(format!("{title}，没能问用户，没有做：{message}")),
     }
 }
 

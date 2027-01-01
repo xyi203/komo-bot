@@ -109,6 +109,7 @@ impl ConfigOps {
                 .filter_map(|(alias, model)| {
                     model
                         .completion()
+                        .filter(|config| config.driver().is_none())
                         .map(|config| app.chats().windows.describe(alias, config))
                 })
                 .collect(),
@@ -352,6 +353,7 @@ impl ConfigOps {
                 command: line(&agent.command, &agent.args),
                 description: agent.description.clone(),
                 env: agent.env.clone(),
+                models: agent.models.clone(),
                 enabled: agent.enabled,
                 installed: find(&agent.command).is_some(),
                 configured: true,
@@ -364,6 +366,7 @@ impl ConfigOps {
                     command: line(name, args),
                     description: Some((*about).into()),
                     env: Vec::new(),
+                    models: Vec::new(),
                     enabled: false,
                     installed: true,
                     configured: false,
@@ -379,6 +382,13 @@ impl ConfigOps {
         name: &str,
         change: &AcpAgentRequest,
     ) -> OperationResult<AcpAgentsResponse> {
+        self.agent_models_free(name, |model| {
+            change.enabled == Some(false)
+                || change
+                    .models
+                    .as_ref()
+                    .is_some_and(|left| !model.is_empty() && !left.iter().any(|id| id == model))
+        })?;
         self.write_config(None, |config, _| {
             Ok((Some(crate::config::put_agent(config, name, change)?), None))
         })
@@ -386,8 +396,29 @@ impl ConfigOps {
         Ok(self.agents())
     }
 
+    /// 要拿掉的模型（空串是 agent 自己的默认模型）还有 Bot 在用就不拿。
+    fn agent_models_free(&self, name: &str, goes: impl Fn(&str) -> bool) -> OperationResult<()> {
+        let config = self.app.snapshot();
+        let uses = |alias: &str| {
+            let model = config.model_catalog.completion(alias);
+            model.is_some_and(|model| model.driver() == Some(name) && goes(&model.model))
+        };
+        let users: Vec<String> = (config.agent.agents.values())
+            .filter(|profile| uses(&profile.model))
+            .map(|profile| format!("「{}」", profile.name))
+            .collect();
+        if users.is_empty() {
+            return Ok(());
+        }
+        Err(OperationError::invalid(format!(
+            "{} 正在用它，先给 Bot 换个模型",
+            users.join("")
+        )))
+    }
+
     /// `DELETE /v1/acp/{name}`
     pub async fn remove_agent(&self, name: &str) -> OperationResult<AcpAgentsResponse> {
+        self.agent_models_free(name, |_| true)?;
         self.write_config(None, |config, _| {
             Ok((Some(crate::config::remove_agent(config, name)?), None))
         })
@@ -400,8 +431,7 @@ impl ConfigOps {
         if !self.app.snapshot().acp.contains_key(name) {
             return Err(OperationError::not_found(format!("agent `{name}`")));
         }
-        let problem = crate::runtime::agents::problem(&self.app, name).await;
-        Ok(AcpCheckResponse { problem })
+        Ok(crate::runtime::agents::check(&self.app, name).await)
     }
 
     /// `POST /v1/mcp/{name}/disconnect`：整台关掉，并删掉存着的登录。

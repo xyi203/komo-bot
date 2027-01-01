@@ -43,6 +43,7 @@ use komo_store::{FileToolOutputStore, SessionPaths};
 use crate::App;
 use crate::chat::agent_env::{self, Resolved, resolve};
 use crate::runtime::assemble::AppSlot;
+use crate::runtime::driver;
 
 /// `AgentHooks` 的 Gateway 实现。
 pub struct GatewayHooks {
@@ -92,21 +93,36 @@ impl GatewayHooks {
         let core = &state.durable;
         let resolved = resolve(&state.base, &*core.storage, conversation, &config).await?;
         let (model, fallback) = resolved.running_model(&state.chats().windows, &config)?;
-        let compaction = compaction::build(&config, &resolved, model.clone(), fallback.clone());
+        let compaction = compaction::build(
+            &state.chats().windows,
+            &config,
+            &resolved,
+            model.clone(),
+            fallback.clone(),
+        );
         core.lower_interjection(conversation);
         state.refresh_mcp().await;
         let tools = self.resolve_tools(&state, &resolved, &config).await?;
         let shown = replay_sections(context);
         sections::project(&state, &resolved);
         let entries = match request {
-            Some(request) => additions(&state, &resolved, request, &shown, &tools).await,
+            Some(request) => {
+                let driven = model.driver().is_some();
+                additions(&state, &resolved, request, &shown, &tools, driven).await
+            }
             None => Vec::new(),
         };
         // worker 的提示写出它的压缩阈值（自己的预算与主阈值的小者，见 `compaction::settings_for`）。
         let compact_at = compaction
             .enabled
             .then(|| compaction.settings.threshold(&model));
-        let sections = sections::build(&state, &resolved, shown, &tools, compact_at);
+        let driven = model.driver().is_some();
+        let sections = sections::build(&state, &resolved, shown, &tools, compact_at, driven);
+        let tools = if driven {
+            driver::toolset(&state, conversation, tools)
+        } else {
+            tools
+        };
         tracing::debug!(
             %conversation,
             elapsed_us = started.elapsed().as_micros() as u64,
@@ -143,12 +159,19 @@ impl GatewayHooks {
     }
 }
 
+/// 这段对话此刻是不是由外部 agent 驱动（`docs/acp.md` §6）。
+fn is_driven(state: &App, resolved: &Resolved, config: &ConfigSnapshot) -> bool {
+    let running = resolved.running_model(&state.chats().windows, config);
+    running.is_ok_and(|(model, _)| model.driver().is_some())
+}
+
 async fn additions(
     state: &Arc<App>,
     resolved: &Resolved,
     request: ContextRequest<'_>,
     shown: &[(String, String)],
     tools: &ToolSet,
+    driven: bool,
 ) -> Vec<EntryDraft> {
     if resolved.is_fork() {
         return Vec::new();
@@ -167,9 +190,12 @@ async fn additions(
         tools.for_call("bash", true).is_some(),
     )
     .await;
-    drafts.extend(services_sync::entries(
-        state, resolved, &request, shown, tools,
-    ));
+    // 外部 agent 每一轮都重新列工具，不用告诉它服务变了。
+    if !driven {
+        drafts.extend(services_sync::entries(
+            state, resolved, &request, shown, tools,
+        ));
+    }
     drafts.extend(references_sync::entries(state, resolved, &request));
     drafts.extend(recall::entries(state, resolved, request, &records).await);
     drafts
@@ -237,7 +263,8 @@ impl AgentHooks for GatewayHooks {
         let shown = replay_sections(&request.view.messages);
         sections::project(&state, &resolved);
         let tools = self.resolve_tools(&state, &resolved, &config).await?;
-        Ok(additions(&state, &resolved, request, &shown, &tools).await)
+        let driven = is_driven(&state, &resolved, &config);
+        Ok(additions(&state, &resolved, request, &shown, &tools, driven).await)
     }
 
     /// 只要工具表：不召回记忆、不渲染系统段（默认实现会走完整的 `setup`）。
@@ -246,7 +273,10 @@ impl AgentHooks for GatewayHooks {
         let config = state.snapshot();
         let core = state.core().map_err(|e| HookError::Failed(e.to_string()))?;
         let resolved = resolve(&state.base, &*core.storage, conversation, &config).await?;
-        let set = self.resolve_tools(&state, &resolved, &config).await?;
+        let mut set = self.resolve_tools(&state, &resolved, &config).await?;
+        if is_driven(&state, &resolved, &config) {
+            set = driver::toolset(&state, conversation, set);
+        }
         #[cfg(any(test, feature = "test-support"))]
         if state.scripted_tools() {
             return Ok(set.scripted());
@@ -260,6 +290,12 @@ impl AgentHooks for GatewayHooks {
         let core = state.core().map_err(|e| HookError::Failed(e.to_string()))?;
         let resolved = resolve(&state.base, &*core.storage, conversation, &config).await?;
         let (model, fallback) = resolved.running_model(&state.chats().windows, &config)?;
-        Ok(compaction::build(&config, &resolved, model, fallback))
+        Ok(compaction::build(
+            &state.chats().windows,
+            &config,
+            &resolved,
+            model,
+            fallback,
+        ))
     }
 }

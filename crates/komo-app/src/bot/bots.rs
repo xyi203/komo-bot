@@ -277,7 +277,7 @@ pub(crate) async fn create(bots: &Bots, request: BotCreateRequest) -> OperationR
                 snapshot
                     .model_catalog
                     .completions()
-                    .next()
+                    .find(|(_, model)| model.completion().is_some_and(|m| m.driver().is_none()))
                     .map(|(alias, _)| alias.to_owned())
                     .ok_or_else(|| OperationError::invalid("请先至少配置一个可用模型"))?
             }

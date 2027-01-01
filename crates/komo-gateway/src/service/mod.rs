@@ -247,6 +247,7 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
             message: error.to_string(),
         })?;
     let base_url = format!("http://{addr}");
+    state.app.desk.listening(addr);
 
     // 6. 写发现文件（客户端按它找到这台实例并核对身份，§3 第 1–2 步）。
     let discovery = DiscoveryFile::write(

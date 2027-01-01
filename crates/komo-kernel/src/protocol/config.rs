@@ -258,6 +258,9 @@ pub struct AcpAgentConfig {
     /// 一句话说清它擅长什么，给 Bot 挑的时候看。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// 用它驱动 Bot 时能选的模型，写它自己的模型编号；它的默认模型总能选，不用写。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
     /// 关着的留着配置，Bot 用不了。
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub enabled: bool,

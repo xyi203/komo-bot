@@ -15,4 +15,4 @@ description?: string,
 /**
  * 带进子进程的变量名。
  */
-env?: Array<string>, enabled?: boolean, };
+env?: Array<string>, models?: Array<string>, enabled?: boolean, };

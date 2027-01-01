@@ -10,17 +10,26 @@ use komo_kernel::protocol::config::{CompactionConfig, ConfigSnapshot};
 use komo_runtime::durable::harness::{CompactionSettings, CompactionSetup, SummaryPrompt};
 
 use crate::chat::agent_env::Resolved;
+use crate::chat::agent_env::windows::WindowCache;
 
 /// 跟在 `<conversation>…</conversation>` 后面的指令（系统提示是 [`SUMMARY_INSTRUCTIONS`]）。
 const SUMMARY_REQUEST: &str = "上面是要压缩的工作记录，按系统提示的要求写摘要。只输出摘要正文。";
 
+/// 外部 agent 驱动的对话不自动压缩：上下文是它自己的，这里的记录不发给任何模型。用户手动压缩时用主模型写摘要。
 pub(super) fn build(
+    windows: &WindowCache,
     config: &ConfigSnapshot,
     resolved: &Resolved,
     model: komo_kernel::types::model::ModelConfig,
     fallback: Option<String>,
 ) -> CompactionSetup {
-    let (enabled, settings) = settings_for(&config.compaction, resolved.is_task());
+    let (mut enabled, settings) = settings_for(&config.compaction, resolved.is_task());
+    let mut model = model;
+    if model.driver().is_some() {
+        enabled = false;
+        model = config.model.clone();
+        model.context_window = windows.effective(&model);
+    }
     CompactionSetup {
         enabled,
         settings,

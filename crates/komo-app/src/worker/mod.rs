@@ -585,6 +585,11 @@ fn check_model(base: &Base, model: &str, effort: Option<&Effort>) -> OperationRe
             aliases.join("、")
         )));
     };
+    if resolved.driver().is_some() {
+        return Err(OperationError::invalid(format!(
+            "`{model}` 是外部 agent，不能跑后台任务；换个模型，或者在脚本里用 tools.agent 把活交给它"
+        )));
+    }
     if let Some(effort) = effort {
         let mut probe = resolved.clone();
         probe.effort = Some(effort.clone());
@@ -613,7 +618,7 @@ async fn model_note(
     let mut chosen = match (fork, model) {
         (true, _) => parent.model(&chats.windows, &config).ok()?,
         (false, Some(alias)) => agent_env::catalog_model(&config, alias).ok()?,
-        (false, None) => agent_env::profile_model(&config, &parent.profile),
+        (false, None) => agent_env::worker_model(&config, &parent.profile),
     };
     if let Some(effort) = effort {
         chosen.effort = Some(effort.clone());

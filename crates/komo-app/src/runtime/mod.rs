@@ -16,6 +16,7 @@
 //! | `orchestration` | `OrchestrationHooks`：`check_effort`、契约段、后台作业委托 `JobRunner` | W1b |
 //! | `bot_tools` | Bot 操作 Komo 自己的工具：`memory` / `item` / `task` / `context` | — |
 //! | `agents` | `tools.agent`：把活交给别的 agent（`docs/acp.md`） | — |
+//! | `driver` | 由外部 agent 驱动的对话（`docs/acp.md` §6） | — |
 //! | `changes` | 一轮改了哪些文件（工具包装与 `App::changes`） | — |
 //! | `guard` | 先问再做：工具执行前后接上 `card` 的卡片 | — |
 //! | `vault` | `bash` 按名字拿保险库密钥的那一头（`docs/vault.md`） | — |
@@ -34,6 +35,7 @@ pub mod assemble;
 pub mod background;
 pub(crate) mod bot_tools;
 pub mod changes;
+pub mod driver;
 pub(crate) mod guard;
 pub mod hooks;
 pub mod orchestration;

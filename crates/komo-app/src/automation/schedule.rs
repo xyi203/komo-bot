@@ -294,6 +294,11 @@ fn resolve_model(
             return Ok(None);
         }
     };
+    if let Some(agent) = model.driver() {
+        return Err(OperationError::invalid(format!(
+            "定时的事还不能由 {agent} 来跑，换个模型"
+        )));
+    }
     if model.model.trim().is_empty() {
         return Err(OperationError::invalid("模型覆盖里没有写 model"));
     }

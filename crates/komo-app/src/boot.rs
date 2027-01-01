@@ -109,10 +109,11 @@ impl Boot {
                 caps.clone(),
             ))
         });
+        let stream = Arc::new(komo_llm::telemetry::Measured(stream));
         let core = DurableCore::open(
             &options.home,
             Arc::clone(&options.clock),
-            Arc::new(komo_llm::telemetry::Measured(stream)),
+            crate::runtime::driver::DrivenStream::over(stream),
             build_hooks(&slot),
             build_orchestration(&slot),
             codemode.clone(),

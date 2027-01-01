@@ -53,6 +53,7 @@ pub(crate) mod read_cache;
 pub mod reload;
 pub mod runtime;
 pub mod secrets;
+pub mod telemetry;
 #[cfg(test)]
 mod test_driver;
 #[cfg(any(test, feature = "test-support"))]

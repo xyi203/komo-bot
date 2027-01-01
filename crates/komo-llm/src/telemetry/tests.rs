@@ -160,3 +160,65 @@ async fn token_kinds_the_provider_did_not_report_are_absent_not_zero() {
     assert_eq!(tokens[0].fields["gen_ai.token.type"], "input");
     assert_eq!(tokens[0].fields["komo.llm.role"], "title");
 }
+
+/// 先回一帧空的、再回一帧有字的，然后给出结果的后端。
+struct Scripted(Result<u64, LlmError>);
+
+#[async_trait::async_trait]
+impl ModelStream for Scripted {
+    async fn stream(
+        &self,
+        _request: &ModelRequest<'_>,
+        progress: &mut (dyn for<'m> FnMut(&'m AssistantMessage) + Send),
+    ) -> Result<AssistantMessage, LlmError> {
+        let message = |content: Vec<komo_kernel::durable::ContentBlock>| AssistantMessage {
+            content,
+            stop_reason: komo_kernel::durable::StopReason::Stop,
+            timestamp: 0,
+            extra: Default::default(),
+        };
+        let input = self.0.clone()?;
+        progress(&message(vec![]));
+        let mut answer = message(vec![komo_kernel::durable::ContentBlock::text("好")]);
+        progress(&answer);
+        progress(&answer);
+        answer
+            .extra
+            .insert("usage".into(), serde_json::json!({"input": input}));
+        Ok(answer)
+    }
+}
+
+/// 包了一层的后端：首字只记一次（空的开头帧不算），用量与用途带上；失败按类别记，没有首字。
+#[tokio::test]
+async fn a_measured_stream_records_first_chunk_usage_and_failures() {
+    let capture = Capture::default();
+    let _guard = capture.install();
+    let model = sample_model();
+
+    Measured(Arc::new(Scripted(Ok(12))))
+        .stream(&ModelRequest::new(&model, &[]), &mut |_| {})
+        .await
+        .unwrap();
+    let compaction =
+        ModelRequest::new(&model, &[]).with_options(crate::model_stream::RequestOptions {
+            role: Some(role::COMPACTION),
+            ..Default::default()
+        });
+    Measured(Arc::new(Scripted(Err(LlmError::Timeout))))
+        .stream(&compaction, &mut |_| {})
+        .await
+        .unwrap_err();
+
+    let first = capture.metrics("histogram.komo.llm.first_chunk.duration");
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].fields["komo.llm.role"], "main");
+    let tokens = capture.metrics("histogram.gen_ai.client.token.usage");
+    assert_eq!(tokens.len(), 1);
+    let calls = capture.metrics("histogram.gen_ai.client.operation.duration");
+    assert_eq!(calls.len(), 2);
+    assert!(!calls[0].fields.contains_key("error.type"));
+    assert_eq!(calls[1].fields["error.type"], "timeout");
+    assert_eq!(calls[1].fields["komo.llm.role"], "compaction");
+    assert_eq!(capture.spans("chat").len(), 2);
+}

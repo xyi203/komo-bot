@@ -17,7 +17,9 @@ use opentelemetry_otlp::{
 };
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::error::OTelSdkResult;
-use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
+use opentelemetry_sdk::metrics::{
+    Aggregation, Instrument, InstrumentKind, PeriodicReader, SdkMeterProvider, Stream,
+};
 use opentelemetry_sdk::trace::{SdkTracerProvider, SpanData, SpanExporter, Tracer};
 use tracing::Subscriber;
 use tracing_opentelemetry::{MetricsLayer, OpenTelemetryLayer};
@@ -32,6 +34,27 @@ pub fn export_filter() -> tracing_subscriber::filter::Targets {
     tracing_subscriber::filter::Targets::new()
         .with_default(tracing::Level::INFO)
         .with_target("komo::metrics", tracing::Level::DEBUG)
+}
+
+/// 时长都以秒计，SDK 默认的分桶（5、10、25 …）是给毫秒的：不换，几毫秒的提交与几秒的请求会挤在
+/// 第一格里，分位数算不出来。
+fn second_buckets(instrument: &Instrument) -> Option<Stream> {
+    let name = instrument.name();
+    if instrument.kind() != InstrumentKind::Histogram
+        || !(name.ends_with(".duration") || name.ends_with(".wait"))
+    {
+        return None;
+    }
+    Stream::builder()
+        .with_aggregation(Aggregation::ExplicitBucketHistogram {
+            boundaries: vec![
+                0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0,
+                60.0, 120.0, 300.0, 900.0, 3600.0,
+            ],
+            record_min_max: true,
+        })
+        .build()
+        .ok()
 }
 
 pub struct Telemetry {
@@ -81,6 +104,7 @@ impl Telemetry {
         let meter_provider = SdkMeterProvider::builder()
             .with_resource(resource)
             .with_reader(PeriodicReader::builder(metrics).build())
+            .with_view(second_buckets)
             .build();
 
         let tracer = tracer_provider.tracer("komo");

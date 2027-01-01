@@ -1,6 +1,9 @@
 # komo 可观测性
 
-> 状态：部分实施。2026-10-19 认可第一版；**2026-10-26 按新存储与 pi-durable 的遥测重写 §1、§3、§5、§9**（提议，未实施；2026-11-10 核对，`komo-runtime/src/durable/` 仍没有 span）。
+> 状态：部分实施。**2027-01-01 主链路的指标补上了**：模型请求、运行、工具、任务、提交线、启动（§3.2 里标「在」的）；
+> 做法比 §3.3、§4、§9 原来写的省：耗时从已提交的记录里算，不在执行引擎里开 span。完整链路（`komo.submit` / `komo.phase` 与跨重启
+> 接续，§3.1、§9 第 2、3、5 步的 span 部分）仍未实施。
+> 2026-10-19 认可第一版；**2026-10-26 按新存储与 pi-durable 的遥测重写 §1、§3、§5、§9**（提议，未实施；2026-11-10 核对，`komo-runtime/src/durable/` 仍没有 span）。
 > 第一版已实现、现在仍在工作的：依赖、`[telemetry]`、`init_tracing` 接 OTel 层、`/healthz` 里的导出状态、日志单写轮转与
 > 空闲降级（§4、§6）；后台 span（`komo.memory.extract` · `komo.memory.consolidate` · `komo.cron.firing` · `komo.delivery` ·
 > `komo.mcp.connect`）与记忆 / 投递 / Cron / MCP 指标；辅助模型调用（记忆、重排、标题、分支摘要、embedding）的 `chat` /
@@ -11,7 +14,7 @@
 > 对照：本机 `../pi` 提交 `d5b3de22d` 的 `packages/durable`（README "Telemetry"、`src/harness/telemetry.ts` 的
 > `DURABLE_TELEMETRY_SCHEMA`，来自 `48909d987` / `2ec55d808`）与 `packages/ai/src/telemetry.ts`（`AI_TELEMETRY_SCHEMA`）。
 
-## 1. 现状（2026-10-26 盘点）
+## 1. 现状（2026-10-26 盘点；指标部分 2027-01-01 已补，见 §3.2）
 
 第一版（2026-10-19）的埋点挂在旧执行路径上：`invoke_agent` 在 `AgentRunHandler::run`，`komo.round` 在 `AgentLoop::run`，
 主对话的 `chat` 经 `telemetry::turn` 包住有状态的 `TurnDriver`，`execute_tool` 在 `ToolExecutor::execute_ready`。D5 把生产默认
@@ -106,21 +109,21 @@ komo.submit                    一次受理（一条输入 / write）：受理�
 
 | 指标 | 类型 | 维度 | 状态 |
 |---|---|---|---|
-| `gen_ai.client.token.usage` | histogram | `gen_ai.request.model`、`komo.llm.role`、`gen_ai.token.type`（input / output / cache_read / cache_write / reasoning；没报的不发） | 辅助调用在；main / compaction **待补** |
-| `gen_ai.client.operation.duration`（秒） | histogram | `gen_ai.request.model`、`komo.llm.role`、`error.type` | 同上 |
-| `komo.llm.first_chunk.duration`（秒） | histogram | `gen_ai.request.model`、`komo.llm.role` | **新增**（pi `pi.ai.first_chunk.duration`） |
-| `komo.llm.retries` | counter | `gen_ai.request.model`、`komo.retry.cause` | **待补**（generation 的 `retry` 阶段） |
-| `komo.llm.reasoning_removed` | counter | `gen_ai.response.model`、`komo.reasoning.removed_reason`（`prefix_mismatch` 等；`turn_boundary` 不计） | **已有**（2026-11-26）：Responses 终态的 `input_transformations` 里服务端扔掉的回放 reasoning（GPT-6.2 起，前缀被衰减 / 压缩改过就会扔），同时留一条 warn 日志；有 `chat` span 时记 `komo.llm.reasoning_removed`。同一项之后每次回放都会再报，计数是「请求 × 项」 |
-| `komo.run.duration`（秒）· `komo.run.rounds` | histogram | `komo.run.outcome`、`komo.run.source`、`komo.session.kind` | **待补**（run 结束的那次提交之后） |
-| `komo.tool.duration`（秒） | histogram | `gen_ai.tool.name`、`komo.tool.status` | **待补** |
-| `komo.phase.duration`（秒） | histogram | `komo.task.name`、`komo.phase`、`komo.phase.outcome` | **新增**（pi `pi.durable.phase.duration`） |
-| `komo.tasks.active` | up-down counter | `komo.task.name` | **新增**（pi `pi.durable.tasks.active`） |
-| `komo.reports` | counter | `komo.report.type` | **新增**（pi `pi.durable.reports`） |
-| `komo.durable.commit.duration`（秒） | histogram | `komo.commit.kind`（structural / progress）、`komo.commit.outcome`（ok / rejected / failed） | **新增**：存储层 |
-| `komo.durable.gate.wait`（秒） | histogram | `komo.gate.op`（commit / read） | **新增**：等提交线的时间 |
-| `komo.handoffs` | counter | `komo.session.kind` | **新增** |
-| `komo.memory.injected` · `.used` · `komo.memory.extract.skipped` | counter | 同第一版 | 在 |
-| `komo.delivery.failures` · `komo.cron.failures` · `komo.mcp.connect.failures` | counter | 同第一版 | 在 |
+| `gen_ai.client.token.usage` | histogram | `gen_ai.request.model`、`komo.llm.role`、`gen_ai.token.type`（input / output / cache_read / cache_write / reasoning；没报的不发） | 在。主对话与压缩由 `komo_llm::telemetry::Measured` 包住 `ModelStream` 发（`boot.rs` 接上），辅助调用走 `turn` |
+| `gen_ai.client.operation.duration`（秒） | histogram | `gen_ai.request.model`、`komo.llm.role`、`error.type` | 同上。重试的每一次都单独算一次请求；用户取消的不记 |
+| `komo.llm.first_chunk.duration`（秒） | histogram | `gen_ai.request.model`、`komo.llm.role` | 在（`Measured`）：发出请求到第一段有内容的部分回复 |
+| `komo.llm.reasoning_removed` | counter | `gen_ai.response.model`、`komo.reasoning.removed_reason`（`prefix_mismatch` 等；`turn_boundary` 不计） | 在（2026-11-26）：Responses 终态的 `input_transformations` 里服务端扔掉的回放 reasoning（GPT-6.2 起，前缀被衰减 / 压缩改过就会扔），同时留一条 warn 日志；有 `chat` span 时记 `komo.llm.reasoning_removed`。同一项之后每次回放都会再报，计数是「请求 × 项」 |
+| `komo.run.duration`（秒） | histogram | `komo.run.outcome`（done / 没答上的原因，不认识的收成 other） | 在（`komo-app/src/telemetry.rs`）：一条输入从受理到结算，含排队；内部输入也算 |
+| `komo.tool.duration`（秒） | histogram | `gen_ai.tool.name`、`komo.tool.status`（completed / failed / uncertain / aborted …） | 在（同上）：含脚本里的嵌套调用；命令退出非 0 是 failed |
+| `komo.task.duration`（秒） | histogram | `komo.task.name`、`komo.task.outcome` | 在（同上）：第一次开始跑到终结 |
+| `komo.durable.commit.duration`（秒） | histogram | `komo.commit.kind`（structural / progress）、`komo.commit.outcome`（ok / failed） | 在（`komo-runtime` 的 `durable/line.rs`） |
+| `komo.durable.gate.wait`（秒） | histogram | `komo.gate.op`（commit / read） | 在（同上）：等提交线的时间 |
+| `komo.startup.duration`（秒） | gauge | `komo.startup.stage`（open / assemble / recover / ready，以及 `recover.*` 的几步） | 在：最近一次启动；`ready` 是总时长，也当在线的心跳 |
+| `komo.cron.failures` · `komo.mcp.connect.failures` | counter | 同第一版 | 在 |
+| `komo.run.rounds` · `komo.llm.retries` · `komo.phase.duration` · `komo.tasks.active` · `komo.reports` · `komo.handoffs` | | | 未做 |
+| `komo.memory.*` · `komo.delivery.failures` | | | 代码里已没有（随旧记忆与投递删除） |
+
+时长类 histogram 的分桶在 `crates/komo/src/telemetry.rs` 的 `second_buckets`：SDK 默认的分桶是给毫秒的。
 
 指标名保留第一版的（`komo.run.*`、`komo.tool.*`、`gen_ai.*`），看板查询不用改；时长单位仍是秒（pi 用毫秒，komo 不跟）。
 
@@ -247,11 +250,13 @@ docker run -d --name komo-lgtm --restart unless-stopped \
 ```
 
 - 端口只绑 127.0.0.1，镜像版本钉死。NAS 上的实例在自己的 `config.toml` 里指向自己的后端。
-- 看板 JSON 在 `docs/grafana/komo.json`（uid `komo-overview`）：
-  - 导入：`python3 -c 'import json;print(json.dumps({"dashboard":json.load(open("docs/grafana/komo.json")),"overwrite":True}))' | curl -s -u admin:admin -H 'Content-Type: application/json' -d @- http://127.0.0.1:3000/api/dashboards/db`
+- 看板 JSON 在 `docs/grafana/komo.json`（uid `komo-overview`），告警规则在 `docs/grafana/alerts.yaml`（没有上报、模型连续出错、
+  提交变慢）。两份分别放进 Grafana 的 `provisioning/dashboards`（provider 指向的目录）与 `provisioning/alerting`；通知发到哪里在
+  Grafana 的联络点里配。看板也可以这样导入：
+  `python3 -c 'import json;print(json.dumps({"dashboard":json.load(open("docs/grafana/komo.json")),"overwrite":True}))' | curl -s -u admin:admin -H 'Content-Type: application/json' -d @- http://127.0.0.1:3000/api/dashboards/db`
   - 时长单位是秒。计数器第一次发生事件才会出现，此前面板为空是正常的。
-  - **要改的**（§9 第 6 步）：链路面板从 `invoke_agent` 改查 `komo.submit` 的 trace；新增"任务阶段"一组（`komo.phase.duration` p95 按任务 / 阶段、
-    `komo.tasks.active`、`komo.reports`）、"存储"一组（提交耗时 p50 / p95 按 kind、等 gate 的时间、提交速率）、首包延迟、交接次数。
+  - 查询不用 `rate()` / `increase()`：komo 每 60 秒才上报一次、用量又小，新序列的第一笔会被它们漏掉。用的是
+    `(m - m offset 30m >= 0) or m`：过去 30 分钟的增量，刚出现的序列取全量，重启归零后取重启以来的量。
 
 ## 8. 不做
 

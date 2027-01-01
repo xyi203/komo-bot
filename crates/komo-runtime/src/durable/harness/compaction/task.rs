@@ -315,6 +315,7 @@ impl CompactionTask {
                 max_output_tokens: request.max_tokens,
                 revised_from: None,
                 progress_interval: None,
+                role: Some(komo_llm::telemetry::role::COMPACTION),
             });
         let mut progress = |_: &AssistantMessage| {};
         let cancelled = rt.cancelled();

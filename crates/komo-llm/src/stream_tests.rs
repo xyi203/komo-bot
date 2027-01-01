@@ -556,6 +556,7 @@ async fn run_both(case: &Case) -> Outcome {
             max_output_tokens: None,
             revised_from,
             progress_interval: None,
+            role: None,
         });
         let assistant = stream
             .stream(&request, &mut |_| {})

@@ -29,11 +29,17 @@ import { useSaveBot } from "./use-save-bot";
  */
 export function BotPanel({ bot, onClose }: { bot: BotRow; onClose: () => void }) {
   const [path, setPath] = useState<PanelPlace[]>([]);
-  const open = (place: PanelPlace) => setPath((current) => [...current, place]);
-  const back = () => setPath((current) => current.slice(0, -1));
+  const box = useRef<HTMLDivElement>(null);
+  // 换层前先离开输入框，正写着的才会存上：iOS 上点按钮不会让输入框失焦
+  const go = (next: (current: PanelPlace[]) => PanelPlace[]) => {
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && box.current?.contains(focused)) focused.blur();
+    setPath(next);
+  };
+  const open = (place: PanelPlace) => go((current) => [...current, place]);
+  const back = () => go((current) => current.slice(0, -1));
 
   // 换了一层，原来聚焦的按钮没了：焦点落到新一层左上角的按钮上，键盘接着能用
-  const box = useRef<HTMLDivElement>(null);
   const depth = useRef(0);
   useEffect(() => {
     if (depth.current === path.length) return;
@@ -48,8 +54,6 @@ export function BotPanel({ bot, onClose }: { bot: BotRow; onClose: () => void })
       if (target !== document.body && !box.current?.contains(target)) return;
       // 搜索框里有字时，Esc 是清空它
       if (target instanceof HTMLInputElement && target.type === "search" && target.value) return;
-      // 先离开输入框，正写着的才会存上
-      target.blur();
       if (path.length) back();
       else onClose();
     };

@@ -385,3 +385,99 @@ text(JSON.stringify({
     }
     talk.gw.stop().await;
 }
+
+async fn another_bot(gw: &Gw) -> (String, komo_kernel::types::ids::SessionId) {
+    let request = serde_json::from_value(json!({ "name": "记账" })).unwrap();
+    let bot = gw.state().bots().create(request).await.expect("建得了 bot");
+    let (main, _) = gw.state().durable.main_session(&bot.id).await.unwrap();
+    let session = komo_kernel::types::ids::SessionId::from_raw(main.id);
+    (bot.id, session)
+}
+
+#[tokio::test]
+async fn deliverables_stay_in_the_library_of_the_bot_that_made_them() {
+    let mut talk = Talk::start().await;
+    let dir = std::fs::canonicalize(talk._home.path()).unwrap();
+    let report = dir.join("report.md");
+    std::fs::write(&report, "# 周报").unwrap();
+    let deliver =
+        |path: &std::path::Path| json!({ "action": "deliver", "path": path, "title": "七月周报" });
+
+    let put = talk.call("memory", deliver(&report)).await;
+    assert!(
+        put.contains("已放进资料库") && put.contains("七月周报"),
+        "{put}"
+    );
+    let link = json!({ "action": "deliver", "url": "https://example.com/board" });
+    talk.call("memory", link).await;
+    let all = talk.call("memory", json!({ "action": "library" })).await;
+    assert!(
+        all.contains("七月周报") && all.contains("https://example.com/board"),
+        "{all}"
+    );
+    let found = talk
+        .call("memory", json!({ "action": "library", "query": "周报" }))
+        .await;
+    assert!(!found.contains("example.com"), "{found}");
+    let copy = found
+        .lines()
+        .nth(1)
+        .expect("第二行是文件在哪")
+        .trim()
+        .to_owned();
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "# 周报");
+    let id = found.split(" · ").next().unwrap().trim().to_owned();
+
+    std::fs::write(dir.join(".env"), "KEY=1").unwrap();
+    for path in [dir.join(".env"), copy.into()] {
+        let refused = talk.call("memory", deliver(&path)).await;
+        assert!(refused.contains("komo 自己的状态"), "{refused}");
+    }
+
+    let copy = talk._home.path().join("worktrees/fix/report.md");
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    std::fs::write(&copy, "草稿").unwrap();
+    let refused = talk.call("memory", deliver(&copy)).await;
+    assert!(refused.contains("写代码的任务的副本"), "{refused}");
+
+    let (_, session) = another_bot(&talk.gw).await;
+    talk.session = session;
+    let theirs = talk.call("memory", json!({ "action": "library" })).await;
+    assert!(theirs.contains("没有这样的东西"), "{theirs}");
+    let stolen = json!({ "action": "deliver", "path": report, "id": id });
+    let refused = talk.call("memory", stolen).await;
+    assert!(
+        refused.contains(&id) && !refused.contains("已更新"),
+        "{refused}"
+    );
+    talk.gw.stop().await;
+}
+
+#[tokio::test]
+async fn a_recurring_automation_runs_as_the_bot_that_made_it() {
+    let mut talk = Talk::start().await;
+    let default = talk.gw.state().snapshot().agent.default_bot.clone();
+    let (bot, session) = another_bot(&talk.gw).await;
+    talk.session = session.clone();
+    let schedule =
+        json!({ "action": "schedule", "every": "1h", "title": "对账", "prompt": "核对账本" });
+    talk.call("task", schedule).await;
+
+    let app = talk.gw.state().clone();
+    let jobs = app.cron.list().await.unwrap();
+    let job = jobs.iter().find(|job| job.name == "对账").expect("建好了");
+    assert_eq!(job.bot.as_deref(), Some(bot.as_str()));
+    let listed = app.automations().list(true).await.unwrap().automations;
+    let row = listed.iter().find(|row| row.title == "对账").unwrap();
+    assert_eq!(row.bot.as_deref(), Some(bot.as_str()));
+
+    talk.llm.when("核对账本", vec![text_round(1, "账是平的")]);
+    let ran = crate::automation::schedule::run_now(app.automations(), &job.id)
+        .await
+        .unwrap();
+    talk.gw.wait_terminal(&ran.run).await;
+    let record = app.durable.session(ran.session.as_str()).await.unwrap();
+    assert_eq!(record.agent.as_deref(), Some(bot.as_str()));
+    assert_eq!(app.durable.bot_of(&record, &default).await.unwrap(), bot);
+    talk.gw.stop().await;
+}

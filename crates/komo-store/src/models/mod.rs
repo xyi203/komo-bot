@@ -25,6 +25,8 @@ pub mod cron_job;
 pub mod delivery;
 pub mod item;
 pub mod item_event;
+pub mod library_item;
+pub mod library_version;
 pub mod memory_evidence;
 pub mod memory_index_generation;
 pub mod memory_item;
@@ -44,6 +46,8 @@ pub use cron_job::CronJobRow;
 pub use delivery::DeliveryRow;
 pub use item::ItemRow;
 pub use item_event::ItemEventRow;
+pub use library_item::LibraryItemRow;
+pub use library_version::LibraryVersionRow;
 pub use memory_evidence::MemoryEvidenceRow;
 pub use memory_index_generation::MemoryIndexGenerationRow;
 pub use memory_item::MemoryItemRow;
@@ -103,6 +107,8 @@ pub const TABLES: &[TableSpec] = &[
     bot_document::SPEC,
     bot_document_revision::SPEC,
     run_receipt::SPEC,
+    library_item::SPEC,
+    library_version::SPEC,
 ];
 
 /// 索引由 store 自己建（见模块头），新文件与旧文件走同一条路。
@@ -126,6 +132,8 @@ pub const INDEXES: &[&str] = &[
     r#"CREATE INDEX IF NOT EXISTS "bot_document_revisions_session" ON "bot_document_revisions" ("session_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "run_receipts_session" ON "run_receipts" ("session_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "run_receipts_request_key" ON "run_receipts" ("request_key")"#,
+    r#"CREATE INDEX IF NOT EXISTS "library_items_source" ON "library_items" ("bot_id", "source")"#,
+    r#"CREATE INDEX IF NOT EXISTS "library_versions_item" ON "library_versions" ("item_id", "version")"#,
 ];
 
 /// 交给 `Db::builder().models(..)` 的模型集合。
@@ -148,6 +156,8 @@ pub fn model_set() -> toasty::ModelSet {
         BotDocumentRow,
         BotDocumentRevisionRow,
         RunReceiptRow,
+        LibraryItemRow,
+        LibraryVersionRow,
     )
 }
 

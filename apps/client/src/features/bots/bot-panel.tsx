@@ -1,4 +1,4 @@
-import { deleteBot, keys, memoryProblem, useBotActivity, useMcp, useMemoryStatus, useSkills } from "@komo/api";
+import { deleteBot, keys, memoryProblem, useBotActivity, useLibrary, useMcp, useMemoryStatus, useSkills } from "@komo/api";
 import type { BotDetail, BotRow } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
@@ -17,6 +17,7 @@ import { BotAvatar } from "./bot-avatar";
 import { AppPlace, AppsPlace, SkillsPlace } from "./panel-abilities";
 import { AutomationPlace, AutomationsPlace, isOn, listed } from "./panel-automations";
 import { AvatarPlace, EditPlace } from "./panel-edit";
+import { LibraryPlace } from "./panel-library";
 import { MailPlace, RunsPlace, TroublePlace } from "./panel-trouble";
 import { closeBotPanel } from "./bot-panel-store";
 import { panelBody, PanelHeader, PlaceRow, WithDetail, type PanelPlace } from "./bot-panel-page";
@@ -77,6 +78,8 @@ function Place({ bot, place, onOpen, onBack, onClose }: { bot: BotRow; place?: P
       return <AutomationsPlace bot={bot} onOpen={onOpen} onBack={onBack} />;
     case "automation":
       return <AutomationPlace bot={bot} id={place.id} onBack={onBack} />;
+    case "library":
+      return <LibraryPlace bot={bot} onBack={onBack} />;
     case "skills":
       return <SkillsPlace id={bot.id} onBack={onBack} />;
     case "apps":
@@ -92,7 +95,7 @@ function Place({ bot, place, onOpen, onBack, onClose }: { bot: BotRow; place?: P
   }
 }
 
-/** 第一层：头像、名字、编辑；定时、技能、应用各一行写着现在的状态；权限。 */
+/** 第一层：头像、名字、编辑；定时、资料库、技能、应用各一行写着现在的状态；权限。 */
 function Profile({ bot, onOpen, onClose }: { bot: BotRow; onOpen: (place: PanelPlace) => void; onClose: () => void }) {
   const memoryDown = memoryProblem(useMemoryStatus().data) === "down";
   return (
@@ -126,6 +129,7 @@ function Profile({ bot, onOpen, onClose }: { bot: BotRow; onOpen: (place: PanelP
 
 function Abilities({ detail, onOpen }: { detail: BotDetail; onOpen: (place: PanelPlace) => void }) {
   const automations = useBotActivity(detail.id).data?.automations;
+  const library = useLibrary(detail.id).data?.items;
   const skills = useSkills().data?.skills.filter((skill) => skill.enabled);
   const apps = useMcp().data?.servers.filter((server) => server.enabled);
   // 还没取到就不写，免得先闪一下「没有」
@@ -133,6 +137,7 @@ function Abilities({ detail, onOpen }: { detail: BotDetail; onOpen: (place: Pane
   return (
     <Group>
       <PlaceRow icon="clock" title={m.bot_panel_automations()} value={count(automations && listed(automations).filter(isOn).length, m.bot_panel_count_on)} onClick={() => onOpen({ at: "automations" })} />
+      <PlaceRow icon="library" title={m.library_title()} value={count(library?.length, m.bot_panel_count)} onClick={() => onOpen({ at: "library" })} />
       <PlaceRow icon="file" title={m.connect_tab_skills()} value={count(skills?.filter((skill) => !detail.skills_off.includes(skill.name)).length, m.bot_panel_count)} onClick={() => onOpen({ at: "skills" })} />
       <PlaceRow icon="plug" title={m.connect_tab_apps()} value={count(apps?.filter((app) => !detail.apps_off.includes(app.name)).length, m.bot_panel_count)} onClick={() => onOpen({ at: "apps" })} />
     </Group>

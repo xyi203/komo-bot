@@ -16,7 +16,7 @@
 //! | 5 | `item`（事项的业务操作）、`card`（等用户点的卡片） |
 //! | 4 | `memory` |
 //! | 3 | `automation`（含内置的主动看看、每日整理） |
-//! | 2 | `worker` |
+//! | 2 | `worker`、`library`（bot 交付的文件和链接） |
 //! | 1 | `chat`（会话、提交、feed，以及 conversation 的 Agent 解析 `agent_env`、看客 `watch`） |
 //! | 0 叶子 | `base`（共用资源）、`llm`、`config`、`agent`、`durable`、`bot_files`、`owner_time`、`item_manager`、`builtin_jobs`、`read_cache`、`events`、`notify`、`error`、`secrets`、`vault`、`evidence`、`idempotency`、`attachment` |
 
@@ -44,6 +44,7 @@ pub mod item;
 pub mod item_manager;
 #[cfg(test)]
 mod layering;
+pub mod library;
 pub mod llm;
 pub mod memory;
 pub mod notify;

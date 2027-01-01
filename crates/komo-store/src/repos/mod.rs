@@ -12,6 +12,7 @@ pub mod automation;
 pub mod bot_document;
 pub mod item;
 pub mod legacy_memory;
+pub mod library;
 pub mod push;
 pub mod run_receipt;
 pub mod suggestion;

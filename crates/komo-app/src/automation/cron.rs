@@ -72,14 +72,19 @@ fn target_error(error: impl std::fmt::Display) -> CronError {
     CronError::Target(error.to_string())
 }
 
+/// 这个定时归哪个 bot：主动看看按 id，其余按建它的 bot；没记的、bot 已经删掉的归默认 bot。
+pub(super) fn bot_of_job(config: &ConfigSnapshot, job: &CronJob) -> String {
+    crate::builtin_jobs::agent_of_look_around_job(job.id.as_str())
+        .or(job.bot.as_deref())
+        .filter(|id| config.agent.get(id).is_some())
+        .unwrap_or(&config.agent.default_bot)
+        .to_owned()
+}
+
 /// 触发建出来的会话：`kind = cron`，`komo.agent` 带这个 Job 的覆盖。
 fn new_session(config: &ConfigSnapshot, spec: &FireSpec) -> Result<NewSession, CronError> {
     let job = &spec.job;
-    let agent = crate::builtin_jobs::agent_of_look_around_job(job.id.as_str())
-        .filter(|id| config.agent.get(id).is_some())
-        .map(str::to_owned)
-        .unwrap_or_else(|| config.agent.default_bot.clone());
-    let mut new = NewSession::new(agent)
+    let mut new = NewSession::new(bot_of_job(config, job))
         .kind(SessionKind::Cron)
         .title(job.name.clone())
         .source(format!("cron:{}", job.id))
@@ -265,14 +270,14 @@ impl DurableCronTarget {
         })
     }
 
-    /// 跑定时自带的预检命令。环境取默认 bot 的主对话——触发建出来的会话也归它（[`new_session`]）。
+    /// 跑定时自带的预检命令。环境取它归的那个 bot 的主对话，和触发建出来的会话同一个（[`bot_of_job`]）。
     async fn run_precheck(
         &self,
         job: &CronJob,
         command: &str,
     ) -> Result<Option<String>, CronError> {
         let core = self.core()?;
-        let agent = self.automations.base.snapshot().agent.default_bot.clone();
+        let agent = bot_of_job(&self.automations.base.snapshot(), job);
         let (main, _) = core.main_session(&agent).await.map_err(target_error)?;
         let probe = shell::probe(
             &self.automations.chats,

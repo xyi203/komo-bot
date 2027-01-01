@@ -2,8 +2,8 @@
 //! 列表读配置、各 bot 的主会话（没有就建）、介入与 `item comment --ask` 的归属、automation 里最近的一次；设置读写 config.toml
 //! 与 `{bot_dir}`（`SOUL.md`、`MEMORY.md`）。
 //!
-//! 归属规则：介入与提问落在哪个 bot 由发起它们的会话定（[`DurableCore::bot_of`]）；事项、重复 automation 属于操作者本人、
-//! 不分 bot（`http::items` 开头），它们的触发会话记在默认 bot 名下，所以"下一次 automation"里重复的那类只算默认 bot。
+//! 归属规则：介入与提问落在哪个 bot 由发起它们的会话定（[`DurableCore::bot_of`]）；事项属于操作者本人、
+//! 不分 bot（`http::items` 开头）；重复 automation 归建它的 bot（`CronJob.bot`），没记的、建它的 bot 已经删除的算默认 bot。
 
 use std::collections::HashMap;
 

@@ -11,7 +11,7 @@ import { m } from "@/paraglide/messages.js";
 
 /** 资料页往里点的各页（第二、三层），名字对应 `bot-panel.tsx` 里的一个分支。 */
 export type PanelPlace =
-  | { at: "edit" | "avatar" | "automations" | "skills" | "apps" | "trouble" | "runs" | "mail" }
+  | { at: "edit" | "avatar" | "automations" | "library" | "skills" | "apps" | "trouble" | "runs" | "mail" }
   | { at: "automation"; id: string }
   | { at: "app"; name: string };
 

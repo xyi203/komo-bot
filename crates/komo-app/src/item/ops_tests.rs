@@ -476,6 +476,7 @@ async fn linking_a_worker_validates_target_ownership_and_keeps_views_consistent(
             once: false,
             until: None,
             wake: None,
+            bot: None,
         })
         .await
         .unwrap();

@@ -83,6 +83,8 @@ pub struct ScheduleDef {
     pub until: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake: Option<ConversationId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
 }
 
 impl ScheduleDef {
@@ -103,6 +105,7 @@ impl ScheduleDef {
             once: job.once,
             until: job.until,
             wake: job.wake,
+            bot: job.bot.clone(),
         }
     }
 }
@@ -159,6 +162,7 @@ fn job_from_row(row: &AutomationRow, item: Option<&ItemRow>) -> Result<CronJob, 
         once: def.once,
         until: def.until,
         wake: def.wake,
+        bot: def.bot,
     })
 }
 
@@ -952,6 +956,7 @@ mod tests {
             once: false,
             until: None,
             wake: None,
+            bot: None,
         }
     }
 

@@ -94,7 +94,7 @@ Gateway 持有模型连接、数据库与提交线、工具环境和运行状态
 
 | 工具 | 动作 | 取代的命令 |
 | --- | --- | --- |
-| `memory` | recall、search、read、edit、write | `komo memory …`、`komo soul edit`、`komo session search` |
+| `memory` | recall、search、read、edit、write、deliver、library（后两个见 `docs/library.md`） | `komo memory …`、`komo soul edit`、`komo session search` |
 | `item` | list、add、update、comment、ask、suggest | `komo item …` |
 | `task` | start、schedule、list、send、wait、stop、message | `komo worker …`、`komo automation …`、`komo bg …`、`komo bot …` |
 | `context` | notes、show、edit、secrets | `komo context …`、`komo vault list` |
@@ -891,6 +891,7 @@ await tools.task({ action: "schedule", every: "5m", precheck: "gh pr checks 123"
 - 手动 run 使用独立请求幂等键，不冒充定时触发。
 - cron 触发的 Run（含手动 run）不做自动记忆召回，不注入「[已知记忆]」块（线索、约定、事项都不带）；要用记忆就在 prompt 里让 Agent 用 `memory.recall`。同一个 cron 会话里用户自己发的消息照常召回。
 - 无人值守不改变执行规则：Cron Run 与交互 Run 一样，没有 Policy 与审批（§7）；需要人判断的只有阻塞，照常投 home chat；结果不明交给模型。
+- 重复的定时以建它的 bot 的身份跑（`CronJob.bot`，worker 建的算派它的那个），结果和提问投进那个 bot 的主对话。2027-01-01 以前建的没记，归默认 bot；建它的 bot 已经删除的也归默认 bot。
 - Cron 的结果去原 Session 查看，也可以用 resume 接手。
 
 ### 10.1 命令直跑模式：`command` 与 `prompt` 二选一
@@ -921,6 +922,7 @@ Cron Job 有一个 `command: Option<String>` 字段，与 `prompt` 二选一（�
 ├── .env                 # 投递口：写在这里的密钥会被收进 env.sealed
 ├── durable.db           # Turso（WAL）；会话内容、Run / 调用状态、可变状态、生命周期的唯一权威（§8.2）
 ├── aux.db               # Turso + toasty；投递记录、Cron、Memory 与它们的索引
+├── library/             # 资料库的文件，<bot>/<版本 id>/<文件名>（docs/library.md）
 ├── sessions/
 │   └── <session-id>/
 │       ├── tool-output/
@@ -1014,6 +1016,9 @@ CLI 通过 HTTP 发命令，通过 SSE 观察运行。Gateway 内部采用函数
 | PUT /v1/skills/{name}            | 开 / 关一个 skill（体 `{"enabled": bool}`，写 `runtime/skills-disabled.json`）；关掉的不进目录行、`skill://` 不挂；回 `SkillsResponse` |
 | POST /v1/attachments             | 网页输入框的附件：请求体是原始字节（`?name=` 原文件名），存进 `{workspaces_dir}/inbox/web/`，交回路径、拼进正文的说明，图片另有缩略图地址；上限 20 MB，超了 413 |
 | GET /v1/attachments/{inbox}/{name} | 取回收件箱里按内容哈希命名的图片（网页缩略图；渠道删除前收进 `inbox/{平台}/` 的旧图也行）；别的名字一律 404，不是读文件的口子 |
+| GET /v1/library                  | 资料库（`docs/library.md`）：`?bot=` 只看一个 bot 的，不给是全部；星标在前，再按更新时间 |
+| PUT /v1/library/{id}             | 加或去掉星标（体 `{"starred": bool}`） |
+| GET /v1/library/{id}/file        | 最新一版的文件，`?download=true` 存成文件；除 PDF 外都带 `Content-Security-Policy: sandbox` |
 | GET /v1/home-session             | 操作者的 home session（§11.2）                 |
 | GET /auth/login[?provider=oidc\|google&next=/路径&app=…] | 不要登录。发起 OIDC 登录（省略 `provider` 用第一个配了的；`app` 是手机 App 的口令的 SHA-256，`docs/clients.md` §5.1）：记下 state / nonce / PKCE verifier（内存，10 分钟），种绑定浏览器的短命 cookie `komo_oidc`，303 跳去提供方授权端点；`next` 只认本站相对路径 |
 | GET /auth/callback               | 不要登录。提供方回调：核对 state（含 `komo_oidc` cookie）、用 code + verifier 换令牌、校验 ID token（签名 / iss / aud / exp / nonce）、核对允许名单，建登录会话并种 `komo_session`（HttpOnly + SameSite=Lax，公开地址是 https 时带 Secure），303 跳回 `next`。失败回一张 HTML 页 |

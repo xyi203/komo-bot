@@ -52,7 +52,8 @@ fn the_lean_base_stays_under_650_tokens() {
     // 715 → 830：写出真实的超时数字、对话里 sleep 的规则、「环境问题」出口与用量行的读法（unhobbling 第一批）。
     // 830 不变：加了「独立步骤并进一个脚本」，sleep 那句同时缩短（codemode 第一批第 9 条）。
     // 830 不变：超时改成让出语义（codemode 第二批），句子等长替换。
-    assert!(tokens < 830, "{tokens} token：{base}");
+    // 830 → 845：memory 那行加了「成品用 deliver 放进资料库」（docs/library.md）。
+    assert!(tokens < 845, "{tokens} token：{base}");
     // 段快照：命令表与行为约定都在。
     for needle in [
         "工具只有一个：codemode",

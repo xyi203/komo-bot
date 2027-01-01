@@ -255,6 +255,7 @@ mod tests {
                 once: false,
                 until: None,
                 wake: None,
+                bot: None,
             };
             let stored = repo.put(job.clone()).await.unwrap();
             assert_eq!(stored.version, 1, "第一次写就是第一版");

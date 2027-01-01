@@ -193,6 +193,8 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(crate::types::reply::ReplyCard::export_all(&cfg))?;
     each(super::background::RunRecordsResponse::export_all(&cfg))?;
     each(super::background::RunReceiptsResponse::export_all(&cfg))?;
+    each(super::library::LibraryResponse::export_all(&cfg))?;
+    each(super::library::LibraryUpdateRequest::export_all(&cfg))?;
     // 三期：内置模板与空对话的开场白（`docs/redesign-product.md` §10）。
     each(BotTemplateListResponse::export_all(&cfg))?;
     each(BotGreeting::export_all(&cfg))?;

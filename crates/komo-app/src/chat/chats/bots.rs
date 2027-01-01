@@ -1,7 +1,7 @@
 //! 主页的 bot 列表要的两个读法（`docs/lean.md` §9.7）：一个会话归哪个 bot，各 bot 有几条停住等你的介入。
 //!
 //! 归属沿用对话的落话规则（[`DurableCore::route_of`]）：主会话、支线是自己，任务会话沿 `parent_session` 往上
-//! 找，定时触发的会话看目标绑的支线（没有就是默认 bot）。会话行上的 `agent` 就是 bot；没写的算默认 bot。
+//! 找，定时触发的会话看目标绑的支线（没有就是建这个定时的 bot）。会话行上的 `agent` 就是 bot；没写的算默认 bot。
 
 use std::collections::HashMap;
 

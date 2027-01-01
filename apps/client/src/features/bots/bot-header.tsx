@@ -9,9 +9,10 @@ import { needsOwner, statusLabel } from "./model";
 /** 名字、等你的点。窄屏上头像在上面，名字自己是一枚小胶囊，上沿被头像压住一点。 */
 const pill = "flex max-w-full min-w-0 items-center gap-2 narrow:-mt-2.5 narrow:h-8 narrow:rounded-full narrow:bg-float narrow:px-3.5 narrow:shadow-ring-control";
 
-/** 宽屏上平时不画箭头，指着或用键盘选中时胶囊往右长出来。长的只是底（`::before`），箭头叠在长出的那截上，都不参与排版，名字才不会被挤成省略号。触屏没有指着，一直画。 */
-const grow = "min-[901px]:pointer-fine:relative min-[901px]:pointer-fine:isolate min-[901px]:pointer-fine:bg-transparent min-[901px]:pointer-fine:hover:bg-transparent min-[901px]:pointer-fine:shadow-none min-[901px]:pointer-fine:before:absolute min-[901px]:pointer-fine:before:inset-0 min-[901px]:pointer-fine:before:-z-10 min-[901px]:pointer-fine:before:rounded-full min-[901px]:pointer-fine:before:bg-float min-[901px]:pointer-fine:before:shadow-ring-control min-[901px]:pointer-fine:hover:before:-right-5 min-[901px]:pointer-fine:hover:before:bg-hover-on-white min-[901px]:pointer-fine:focus-visible:before:-right-5 min-[901px]:pointer-fine:focus-visible:outline-none min-[901px]:pointer-fine:focus-visible:before:outline-2 min-[901px]:pointer-fine:focus-visible:before:outline-offset-2 min-[901px]:pointer-fine:focus-visible:before:outline-focus motion-safe:before:transition-[right,background-color]";
-const arrow = "size-3 shrink-0 text-faint min-[901px]:pointer-fine:absolute min-[901px]:pointer-fine:-right-1.5 min-[901px]:pointer-fine:opacity-0 min-[901px]:pointer-fine:group-hover:opacity-100 min-[901px]:pointer-fine:group-focus-visible:opacity-100 motion-safe:transition-opacity";
+/** 宽屏上平时不画箭头，指着或用键盘选中时胶囊以中心为准往两边各长 10。长的只是底（`::before`），头像和名字左移同样多，箭头叠在右边空出的地方；都不参与排版，名字才不会被挤成省略号。触屏没有指着，一直画。 */
+const grow = "min-[901px]:pointer-fine:relative min-[901px]:pointer-fine:isolate min-[901px]:pointer-fine:bg-transparent min-[901px]:pointer-fine:hover:bg-transparent min-[901px]:pointer-fine:shadow-none min-[901px]:pointer-fine:before:absolute min-[901px]:pointer-fine:before:inset-0 min-[901px]:pointer-fine:before:-z-10 min-[901px]:pointer-fine:before:rounded-full min-[901px]:pointer-fine:before:bg-float min-[901px]:pointer-fine:before:shadow-ring-control min-[901px]:pointer-fine:hover:before:-inset-x-2.5 min-[901px]:pointer-fine:hover:before:bg-hover-on-white min-[901px]:pointer-fine:focus-visible:before:-inset-x-2.5 min-[901px]:pointer-fine:focus-visible:outline-none min-[901px]:pointer-fine:focus-visible:before:outline-2 min-[901px]:pointer-fine:focus-visible:before:outline-offset-2 min-[901px]:pointer-fine:focus-visible:before:outline-focus motion-safe:before:transition-[left,right,background-color] before:duration-180 before:ease-out-expo";
+const shift = "min-[901px]:pointer-fine:group-hover:-translate-x-2.5 min-[901px]:pointer-fine:group-focus-visible:-translate-x-2.5 motion-safe:transition-transform duration-180 ease-out-expo";
+const arrow = "size-3 shrink-0 text-faint min-[901px]:pointer-fine:absolute min-[901px]:pointer-fine:left-full min-[901px]:pointer-fine:ml-2 min-[901px]:pointer-fine:opacity-0 min-[901px]:pointer-fine:group-hover:opacity-100 min-[901px]:pointer-fine:group-focus-visible:opacity-100 motion-safe:transition-opacity duration-180 ease-out-expo";
 
 /** 任务页顶栏多出来的：短号与此刻的状态。 */
 export interface TaskHeader {
@@ -34,8 +35,8 @@ export function BotHeader({ bot, title, main, task, open, onOpen }: { bot?: BotR
         onClick={onOpen}
         className={cn("group flex h-10 max-w-full min-w-0 cursor-pointer items-center gap-2 rounded-full bg-float pr-3.5 pl-2 text-text shadow-ring-control hover:bg-hover-on-white narrow:h-auto narrow:flex-col narrow:gap-0 narrow:rounded-none narrow:bg-transparent narrow:p-0 narrow:shadow-none", !waiting && grow)}
       >
-        <BotAvatar bot={bot} size="sm" className="narrow:relative narrow:size-13" />
-        <span className={pill}>
+        <BotAvatar bot={bot} size="sm" className={cn("narrow:relative narrow:size-13", !waiting && shift)} />
+        <span className={cn(pill, !waiting && shift, !waiting && "min-[901px]:pointer-fine:relative")}>
         <span className="truncate text-read leading-5 font-semibold">{bot.name}</span>
         {waiting ? (
           <span role="img" aria-label={statusLabel(bot.status)} className="size-2 shrink-0 rounded-full bg-wait-dot" />

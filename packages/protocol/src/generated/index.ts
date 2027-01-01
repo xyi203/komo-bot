@@ -86,6 +86,7 @@ export type { Evidence } from "./Evidence";
 export type { EvidenceRef } from "./EvidenceRef";
 export type { FileChange } from "./FileChange";
 export type { FileDiff } from "./FileDiff";
+export type { FirstScreenResponse } from "./FirstScreenResponse";
 export type { ForkSessionResponse } from "./ForkSessionResponse";
 export type { GlobalFrame } from "./GlobalFrame";
 export type { HealthResponse } from "./HealthResponse";

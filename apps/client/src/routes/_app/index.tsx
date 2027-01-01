@@ -4,7 +4,7 @@ import { errorText } from "@/lib/errors";
 import { m } from "@/paraglide/messages.js";
 
 // 根路径跳到默认 bot（配置里的 `default_agent`）的主会话，窄屏也一样。
-export const Route = createFileRoute("/_app/")({ component: Home });
+export const Route = createFileRoute("/_app/")({ codeSplitGroupings: [], component: Home });
 
 function Home() {
   const bots = useBots();

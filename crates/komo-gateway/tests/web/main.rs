@@ -6,6 +6,7 @@
 //! 写一条会话再带 cookie 请求」重写。
 
 mod easytier;
+mod first_screen;
 mod oidc;
 #[cfg(unix)]
 use komo_gateway::service::test_support::harness::{

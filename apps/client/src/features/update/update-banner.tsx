@@ -1,5 +1,6 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { m } from "@/paraglide/messages.js";
+import { prepareLatest, reloadToLatest } from "@/lib/pwa";
 import { useStreamStatus } from "@/lib/stream-status";
 import { CHECK_INTERVAL_MS, type CheckReason, DEV_BUILD, isChunkLoadError, isReconnect, isStale, parseBuildId, shouldCheck } from "@/lib/build-version";
 
@@ -29,7 +30,10 @@ async function check(reason: CheckReason) {
   try {
     const res = await fetch("/", { cache: "no-store", credentials: "same-origin", headers: { accept: "text/html" } });
     if (!res.ok) return;
-    if (isStale(CURRENT, parseBuildId(await res.text()))) markStale();
+    if (!isStale(CURRENT, parseBuildId(await res.text()))) return;
+    // 先下好再提示，点了马上就换
+    await prepareLatest();
+    markStale();
   } catch {
     // 断网、Gateway 在重启：下次再说
   }
@@ -86,7 +90,7 @@ export function UpdateBanner() {
       <button
         type="button"
         role="status"
-        onClick={() => location.reload()}
+        onClick={() => void reloadToLatest()}
         className="process-in pointer-events-auto flex max-w-full cursor-pointer items-center gap-1.5 rounded-full bg-card px-3.5 py-1.5 text-label text-text shadow-[0_0_0_1px_var(--color-ring),0_4px_16px_rgb(0_0_0/0.12)] hover:bg-hover-on-white"
       >
         <span className="truncate">{m.update_available()}</span>

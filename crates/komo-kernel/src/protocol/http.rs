@@ -10,6 +10,7 @@
 //! | 端点 | 请求体 | 响应体 |
 //! |---|---|---|
 //! | `GET /auth/me` | — | [`AuthMeResponse`] |
+//! | `GET /v1/first-screen` | [`FirstScreenQuery`]（查询串） | [`FirstScreenResponse`] |
 //! | `POST /v1/auth/local-link` | — | [`LocalLinkResponse`] |
 //! | `GET /v1/auth/sessions` | — | [`AuthSessionsResponse`] |
 //! | `DELETE /v1/auth/sessions/{id}` | — | [`AuthRevokeResponse`] |
@@ -832,6 +833,31 @@ pub struct EventPage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub older_cost_usd: Option<f64>,
+}
+
+// ---- GET /v1/first-screen ----
+
+/// 打开网页要去哪：点名的 bot 或会话；都不给就是默认 bot 的主会话。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirstScreenQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+}
+
+/// `GET /v1/first-screen`（不需要登录，永远 200）：打开网页要的几样一次给齐。没登录只有 `me`；
+/// `bots`、`events` 读不出来时不带，网页照常去各自的接口取。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct FirstScreenResponse {
+    pub me: AuthMeResponse,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bots: Option<super::BotListResponse>,
+    /// 要打开的那段对话的末尾，同 `GET /v1/sessions/{id}/events?last=100&lean=true`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub events: Option<EventPage>,
 }
 
 // ---- GET / PUT /v1/sessions/{id}/model ----

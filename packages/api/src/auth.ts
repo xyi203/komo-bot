@@ -1,5 +1,6 @@
 import type { AuthMeResponse, AuthRevokeResponse, AuthSessionsResponse } from "@komo/protocol";
 import { useQuery, type QueryClient } from "@tanstack/react-query";
+import { firstScreen } from "./first-screen";
 import { del, get, post } from "./http";
 import { keys } from "./keys";
 
@@ -28,7 +29,7 @@ export function useAuthMe() {
 
 /** 启动时马上取，不等界面挂上：这台设备上存着的登录状态先放进缓存的话，界面就不会再去取，失效了也不知道。 */
 export function prefetchAuthMe(queryClient: QueryClient) {
-  void queryClient.prefetchQuery({ queryKey: keys.authMe, queryFn: fetchAuthMe });
+  void queryClient.prefetchQuery({ queryKey: keys.authMe, queryFn: async () => (await firstScreen())?.me ?? fetchAuthMe() });
 }
 
 /** 设置「关于」里的设备清单：每次打开都重取。 */

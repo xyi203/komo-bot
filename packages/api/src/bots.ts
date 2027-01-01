@@ -11,6 +11,7 @@ import type {
   TaskListResponse,
 } from "@komo/protocol";
 import { useQuery, type QueryClient } from "@tanstack/react-query";
+import { boot, firstScreen } from "./first-screen";
 import { del, get, post, put } from "./http";
 import { globalLive } from "./global-stream";
 import { keys } from "./keys";
@@ -20,10 +21,8 @@ import { withDisplayName } from "./bot-name";
 
 const enc = encodeURIComponent;
 
-export const fetchBots = async (): Promise<BotListResponse> => {
-  const list = await get<BotListResponse>("/v1/bots");
-  return { ...list, bots: list.bots.map(withDisplayName) };
-};
+const named = (list: BotListResponse): BotListResponse => ({ ...list, bots: list.bots.map(withDisplayName) });
+export const fetchBots = async () => named(await get<BotListResponse>("/v1/bots"));
 export const createBot = (body: BotCreateRequest) => post<BotRow>("/v1/bots", body);
 export const fetchBot = async (id: string) => withDisplayName(await get<BotDetail>(`/v1/bots/${enc(id)}`));
 export const updateBot = (id: string, body: BotUpdateRequest) => put<BotDetail>(`/v1/bots/${enc(id)}`, body);
@@ -60,7 +59,21 @@ export function useBots() {
 
 /** 启动时与 `/auth/me` 同时取 bot 列表：登录守卫一放行，默认 bot 的主对话就能直接发它的请求，少等一个来回。 */
 export function prefetchBots(queryClient: QueryClient) {
-  void queryClient.prefetchQuery({ queryKey: keys.bots, queryFn: fetchBots });
+  void queryClient.prefetchQuery({
+    queryKey: keys.bots,
+    queryFn: async () => {
+      const bots = (await firstScreen())?.bots;
+      return bots ? named(bots) : fetchBots();
+    },
+  });
+}
+
+/** 首屏由服务端画好时，画它用的登录状态和 bot 列表：服务端渲染前、网页接手前各放一次。 */
+export function seedFirstScreen(queryClient: QueryClient) {
+  const screen = boot()?.screen;
+  if (!screen) return;
+  queryClient.setQueryData(keys.authMe, screen.me);
+  if (screen.bots) queryClient.setQueryData(keys.bots, named(screen.bots));
 }
 
 /** 设置页读的：一个 bot 的定义与主动看看、Tidy-up 的现状。 */

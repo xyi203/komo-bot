@@ -45,9 +45,10 @@ export function isReconnect(previous: string | null | undefined, next: string): 
 
 /**
  * 写在壳里的一小段：手机 App 会拿存着的旧壳打开，它要的入口脚本或样式可能已被新部署删掉，那样什么都画不出来，
- * 上面的检查也跑不到。取不到就整页重载一次去拿新壳；一分钟内不重复，免得断网时来回刷。
+ * 上面的检查也跑不到。取不到就整页重载一次去拿新壳；留在设备上的那份也先扔掉
+ * （`public/sw.js`），不然重载拿到的还是它。一分钟内不重复，免得断网时来回刷。
  */
-export const STALE_SHELL_BOOT = `addEventListener("error",function(e){var t=e.target;if(!t||t.tagName!=="SCRIPT"&&t.rel!=="stylesheet")return;try{var k="komo.reloadedAt",n=Date.now();if(n-(+sessionStorage.getItem(k)||0)<60000)return;sessionStorage.setItem(k,n)}catch(x){return}location.reload()},true);`;
+export const STALE_SHELL_BOOT = `addEventListener("error",function(e){var t=e.target;if(!t||t.tagName!=="SCRIPT"&&t.rel!=="stylesheet")return;try{var k="komo.reloadedAt",n=Date.now();if(n-(+sessionStorage.getItem(k)||0)<60000)return;sessionStorage.setItem(k,n)}catch(x){return}var go=function(){location.reload()};self.caches?caches.keys().then(function(k){return Promise.all(k.map(function(n){return caches.delete(n)}))}).then(go,go):go()},true);`;
 
 const CHUNK_ERROR = /Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed|Unable to preload CSS|ChunkLoadError|Loading (?:CSS )?chunk [\w-]+ failed/i;
 

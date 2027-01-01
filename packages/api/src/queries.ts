@@ -25,6 +25,7 @@ import {
 import { get } from "./http";
 import { keepEvents, readKeptEvents } from "./device-store";
 import { mergeTail, type SessionEventsData } from "./event-window";
+import { takeBootEvents, takeFirstEvents } from "./first-screen";
 import { keys } from "./keys";
 import type { NestedCallView } from "@komo/protocol";
 import { globalLive } from "./global-stream";
@@ -52,12 +53,12 @@ export type SessionPages = InfiniteData<SessionListResponse, string | undefined>
 const RETRY_MS = 3000;
 
 export function useHealth() {
-  // 连不上时 3 秒探一次：连接提示（设置图标上的点、对话页输入框上的一行字）要在 Gateway 回来后自己消失
+  // 连不上时 3 秒探一次，Gateway 回来后马上知道
   return useQuery({
     queryKey: keys.health,
     queryFn: fetchHealth,
     retry: false,
-    // 好几处同时订阅（协议提示、图标栏、输入框），不设的话每挂一处就重取一次
+    // 不设的话每挂上一次就重取一次
     staleTime: 30_000,
     refetchInterval: (query) => (query.state.status === "error" ? RETRY_MS : false),
     refetchOnWindowFocus: (query) => query.state.status === "error" && "always",
@@ -184,7 +185,7 @@ export function useSessionEvents(session: string) {
   const query = useQuery({
     queryKey: key,
     queryFn: async ({ signal }): Promise<SessionEventsData> => {
-      const fetched = fetchEventTail(session, undefined, signal);
+      const fetched = takeFirstEvents(session).then((first) => first ?? fetchEventTail(session, undefined, signal));
       const held = () => queryClient.getQueryData<SessionEventsData>(key);
       if (!held()) {
         const reading = readKeptEvents(session);
@@ -204,6 +205,7 @@ export function useSessionEvents(session: string) {
       }
       return { events, next: from, older: false };
     },
+    initialData: () => takeBootEvents(session),
     // 离开再回来要重新补读：缓存里的事件在不看它的时候没有人在追加。
     gcTime: 0,
     staleTime: Infinity,

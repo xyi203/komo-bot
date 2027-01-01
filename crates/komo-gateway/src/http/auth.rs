@@ -26,7 +26,7 @@ use komo_kernel::protocol::http::{
 use serde::Deserialize;
 
 use crate::auth::{
-    APP_RETURN_URL, AuthError, Credential, Finished, LOCAL_SUBJECT, LOGIN_COOKIE, safe_next,
+    APP_RETURN_URL, AuthError, Authed, Credential, Finished, LOCAL_SUBJECT, LOGIN_COOKIE, safe_next,
 };
 use crate::http::Api;
 use crate::http::error::{ApiFailure, ApiResult};
@@ -176,7 +176,14 @@ pub async fn me(State(api): State<Api>, headers: HeaderMap) -> ApiResult<Respons
         .auth
         .authenticate(&headers, &axum::http::Method::GET)
         .await?;
-    let body = match authed {
+    let mut response = Json(me_body(&api, authed)).into_response();
+    no_store(&mut response);
+    Ok(response)
+}
+
+/// 登录状态；`first-screen` 也带这一份。
+pub(super) fn me_body(api: &Api, authed: Option<Authed>) -> AuthMeResponse {
+    match authed {
         Some(authed) => AuthMeResponse {
             authenticated: true,
             oidc_configured: api.auth.oidc_configured(),
@@ -195,10 +202,7 @@ pub async fn me(State(api): State<Api>, headers: HeaderMap) -> ApiResult<Respons
             email: None,
             session_id: None,
         },
-    };
-    let mut response = Json(body).into_response();
-    no_store(&mut response);
-    Ok(response)
+    }
 }
 
 /// `POST /v1/auth/local-link`：只认本机令牌。网页会话不能再铸一条网页会话出来——
@@ -324,7 +328,7 @@ fn append_cookie(response: &mut Response, cookie: &str) {
     }
 }
 
-fn no_store(response: &mut Response) {
+pub(super) fn no_store(response: &mut Response) {
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

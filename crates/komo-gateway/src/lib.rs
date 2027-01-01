@@ -8,6 +8,7 @@ pub mod inbox;
 pub mod lock;
 pub mod oidc;
 pub mod push;
+mod render;
 pub mod service;
 pub mod sse;
 pub mod telegram;

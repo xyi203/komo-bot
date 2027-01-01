@@ -13,13 +13,13 @@ const SESSIONS = 12;
 
 interface Kept {
   key: string;
-  /** 哪一代网页存的：换了一代就不用，免得旧形状的数据画崩新页面。 */
-  build: string;
+  /** 存的时候数据是什么形状：形状变了就不用，免得旧数据画崩新页面。 */
+  shape: string;
   at: number;
   value: unknown;
 }
 
-let build = "";
+let shape = "";
 /** 登录着才存。退出后还没卸下的页面可能再来存一次，靠它挡住。 */
 let signedIn = false;
 let opening: Promise<IDBDatabase> | undefined;
@@ -50,12 +50,12 @@ async function run<T>(mode: IDBTransactionMode, body: (store: IDBObjectStore) =>
 
 async function read<T>(key: string): Promise<T | undefined> {
   const kept = await run<Kept | undefined>("readonly", (store) => store.get(key));
-  return kept?.build === build ? (kept.value as T) : undefined;
+  return kept?.shape === shape ? (kept.value as T) : undefined;
 }
 
 async function write(key: string, value: unknown): Promise<void> {
   if (!signedIn) return;
-  await run("readwrite", (store) => store.put({ key, build, at: Date.now(), value } satisfies Kept));
+  await run("readwrite", (store) => store.put({ key, shape, at: Date.now(), value } satisfies Kept));
 }
 
 const sessionKey = (session: string) => `session:${session}`;
@@ -73,8 +73,8 @@ export async function keepEvents(session: string, data: SessionEventsData): Prom
  * 应用启动时调一次：先用存着的登录状态与 bot 列表把界面画出来（已经取到新的就不盖），之后跟着缓存把新的存下。
  * 存着的说登着、其实已经失效的，`/auth/me` 一回来就换成登录页。
  */
-export function keepOnDevice(queryClient: QueryClient, currentBuild: string): void {
-  build = currentBuild;
+export function keepOnDevice(queryClient: QueryClient, currentShape: string): void {
+  shape = currentShape;
   const kept = [
     [keys.authMe, "auth"],
     [keys.bots, "bots"],
@@ -87,6 +87,9 @@ export function keepOnDevice(queryClient: QueryClient, currentBuild: string): vo
     if (entry[0] === keys.authMe) {
       signedIn = (data as AuthMeResponse).authenticated;
       if (!signedIn) return void run("readwrite", (store) => store.clear());
+      // bot 列表可能比登录状态先回来，那时还不敢存
+      const bots = queryClient.getQueryData(keys.bots);
+      if (bots !== undefined) void write("bots", bots);
     }
     // 刚从这里读出来放进去的，不用再写回去
     if (!event.action.manual) void write(entry[1], data);

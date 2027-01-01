@@ -726,7 +726,7 @@ Runtime 无法对任意 shell 和外部服务共同提交一个原子事务。�
 
 ### 8.7 Gateway 启动与进程回收
 
-业务启动序列在 `komo-app/src/boot.rs`（`Boot::open → assemble → recover → start_background`，停机是 `close_durable`），Gateway 的 `service::start` 与 App 的进程内测试驱动共用它；实例锁、配置、监听与发现文件归接入层。
+业务启动序列在 `komo-app/src/boot.rs`（`Boot::open → assemble → recover → start_background`，停机是 `close_durable`），Gateway 的 `service::start` 与 App 的进程内测试驱动共用它；实例锁、配置、监听与发现文件归接入层。端口在开库之前就占住：启动的几秒里进来的连接排队等着，不会被拒绝。
 
 ```text
 取得实例锁，打开 durable.db（校验 durable_meta 格式版本）与 aux.db（不打开旧 state.db，不跑旧 scheduler / audit outbox）
@@ -1020,6 +1020,7 @@ CLI 通过 HTTP 发命令，通过 SSE 观察运行。Gateway 内部采用函数
 | GET /auth/app?code=…&verifier=…[&next=] | 不要登录。手机 App 用系统浏览器带回来的一次性码和自己留着的口令换 `komo_session`；码两分钟、用一次，只在内存里 |
 | POST /auth/logout                | 不要登录。吊销当前 cookie 对应的会话并清 cookie；带 cookie 时核对 Origin |
 | GET /auth/me                     | 不要登录，永远 200：`AuthMeResponse`（`authenticated`、`oidc_configured`、`providers`（登录页的按钮：`id`、`name`）、`credential` = `web` / `local`、`subject`、`email`、`session_id`）。网页据此决定要不要跳 `/auth/login` |
+| GET /v1/first-screen            | 不要登录，永远 200：`FirstScreenResponse`——打开网页要的登录状态、bot 列表、`?bot=` / `?session=`（都不给就是默认 bot）那段对话的末尾一次给齐；没登录只有 `me`（`docs/web.md` §4） |
 | GET /v1/direct                   | 手机直连的配置（网络名、密钥、地址，`docs/clients.md` §5.2）；没开、或证书没办好时 404 |
 | GET /v1/direct/relay · POST /v1/direct/relay/{id} | 手机直连的接头：下行 SSE（首帧是编号，其余 base64），上行原始字节 |
 | GET /.well-known/acme-challenge/{token} | 不要登录。Let's Encrypt 核对域名，转给 `komo-direct` 回答 |

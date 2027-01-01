@@ -9,6 +9,7 @@ export { isBotNamed } from "./bot-name";
 export * from "./bots";
 export * from "./cards";
 export { keepOnDevice } from "./device-store";
+export { FIRST_SCREEN_BOOT } from "./first-screen";
 export { keys } from "./keys";
 export { uuid } from "./uuid";
 export * from "./vault";

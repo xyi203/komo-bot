@@ -25,6 +25,7 @@ import {
 import { get } from "./http";
 import { keepEvents, readKeptEvents } from "./device-store";
 import { mergeTail, type SessionEventsData } from "./event-window";
+import { takeFirstEvents } from "./first-screen";
 import { keys } from "./keys";
 import type { NestedCallView } from "@komo/protocol";
 import { globalLive } from "./global-stream";
@@ -184,7 +185,7 @@ export function useSessionEvents(session: string) {
   const query = useQuery({
     queryKey: key,
     queryFn: async ({ signal }): Promise<SessionEventsData> => {
-      const fetched = fetchEventTail(session, undefined, signal);
+      const fetched = takeFirstEvents(session).then((first) => first ?? fetchEventTail(session, undefined, signal));
       const held = () => queryClient.getQueryData<SessionEventsData>(key);
       if (!held()) {
         const reading = readKeptEvents(session);

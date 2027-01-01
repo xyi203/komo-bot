@@ -1,3 +1,4 @@
+import { FIRST_SCREEN_BOOT } from "@komo/api";
 import type { QueryClient } from "@tanstack/react-query";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { HeadContent, Outlet, Scripts, createRootRouteWithContext } from "@tanstack/react-router";
@@ -46,7 +47,7 @@ function RootDocument({ children }: { children: ReactNode }) {
   return (
     <html suppressHydrationWarning>
       <head>
-        <script dangerouslySetInnerHTML={{ __html: STALE_SHELL_BOOT + THEME_BOOT }} />
+        <script dangerouslySetInnerHTML={{ __html: STALE_SHELL_BOOT + FIRST_SCREEN_BOOT + ";" + THEME_BOOT }} />
         <HeadContent />
       </head>
       <body>

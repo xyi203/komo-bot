@@ -913,5 +913,10 @@
   "automation_on": "开着",
   "automation_when": "时间",
   "automation_next": "下一次",
-  "automation_change_hint": "要改时间或内容，在对话里跟它说。"
+  "automation_change_hint": "要改时间或内容，在对话里跟它说。",
+  "bot_tab_activity": "活动",
+  "bot_mode_approvals": "审批",
+  "bot_settings_close": "关闭设置",
+  "bot_skills_count": "开着 {on} 个，共 {total} 个",
+  "automation_actions": "「{title}」的操作"
 }

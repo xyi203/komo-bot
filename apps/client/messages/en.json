@@ -913,5 +913,10 @@
   "automation_on": "On",
   "automation_when": "When",
   "automation_next": "Next",
-  "automation_change_hint": "To change the time or content, ask in the chat."
+  "automation_change_hint": "To change the time or content, ask in the chat.",
+  "bot_tab_activity": "Activity",
+  "bot_mode_approvals": "Approvals",
+  "bot_settings_close": "Close settings",
+  "bot_skills_count": "{on} of {total} on",
+  "automation_actions": "Actions for “{title}”"
 }

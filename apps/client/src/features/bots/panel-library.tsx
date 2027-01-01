@@ -1,7 +1,7 @@
 import { keys, starLibraryItem, useLibrary } from "@komo/api";
 import type { BotRow, LibraryItem } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Icon } from "@/components/icon";
 import { BlockError, SkeletonRows } from "@/components/page";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -18,8 +18,26 @@ import { LibraryPreview } from "./library-preview";
 const TABS: LibraryTab[] = ["all", "links", "files"];
 const tabLabel = (tab: LibraryTab) => ({ all: m.library_tab_all, links: m.library_tab_links, files: m.library_tab_files })[tab]();
 
-/** 这个 bot 自己交付过的文件和链接。 */
+/** 手机上资料页往里的一页，筛选和搜索在顶栏右边。 */
 export function LibraryPlace({ bot, onBack }: { bot: BotRow; onBack: () => void }) {
+  return (
+    <Library bot={bot}>
+      {(action, list) => (
+        <PanelPage title={m.library_title()} onBack={onBack} action={action}>
+          {list}
+        </PanelPage>
+      )}
+    </Library>
+  );
+}
+
+/** 电脑上资料页的一个标签，筛选和搜索跟分类在同一行。 */
+export function LibraryPanel({ bot }: { bot: BotRow }) {
+  return <Library bot={bot} inline>{(_, list) => list}</Library>;
+}
+
+/** 这个 bot 自己交付过的文件和链接。 */
+function Library({ bot, inline, children }: { bot: BotRow; inline?: boolean; children: (action: ReactNode, list: ReactNode) => ReactNode }) {
   const [tab, setTab] = useState<LibraryTab>("all");
   const [starred, setStarred] = useState(false);
   const [query, setQuery] = useState<string>();
@@ -55,9 +73,10 @@ export function LibraryPlace({ bot, onBack }: { bot: BotRow; onBack: () => void 
       </IconButton>
     </span>
   );
-  return (
-    <PanelPage title={m.library_title()} onBack={onBack} action={action}>
-      <div data-ground className="flex flex-col">
+  return children(
+    action,
+    <>
+      <div data-ground={inline ? undefined : ""} className="flex flex-col">
         {items.length > 0 && query !== undefined && (
           <input
             type="search"
@@ -70,7 +89,7 @@ export function LibraryPlace({ bot, onBack }: { bot: BotRow; onBack: () => void 
           />
         )}
         {items.length > 0 && (
-          <div role="group" aria-label={m.library_title()} className="flex gap-2">
+          <div role="group" aria-label={m.library_title()} className="flex items-center gap-2">
             {TABS.map((value) => (
               <button
                 key={value}
@@ -82,6 +101,7 @@ export function LibraryPlace({ bot, onBack }: { bot: BotRow; onBack: () => void 
                 {tabLabel(value)}
               </button>
             ))}
+            {inline && <span className="ml-auto">{action}</span>}
           </div>
         )}
         {library.isError ? (
@@ -104,7 +124,7 @@ export function LibraryPlace({ bot, onBack }: { bot: BotRow; onBack: () => void 
         )}
       </div>
       {open && <LibraryPreview item={open} onClose={() => setOpen(undefined)} />}
-    </PanelPage>
+    </>,
   );
 }
 

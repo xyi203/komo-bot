@@ -122,7 +122,7 @@ const botLine = (bot: BotRow) => {
 };
 
 /**
- * 置顶的 bot：居中的一张小卡，大头像、名字，点进它的主对话，一行最多三张。在等你、在跑看头像角上的点；
+ * 置顶的 bot：居中的一张小卡，大头像、名字，点进它的主对话，一行最多三张。在等你看头像角上的点；
  * 卡上放不下的那句话（普通一行的第二行），鼠标停上去或键盘走到时浮在右边。
  */
 function PinnedBot({ bot, current, alone }: { bot: BotRow; current: boolean; alone: boolean }) {
@@ -210,15 +210,14 @@ function SettingsButton() {
   );
 }
 
-/** 头像角上的状态点：等你是亮琥珀，在跑是陶土橙呼吸，空闲不画。 */
+/** 头像角上的点：只在等你时画，亮琥珀；在跑和空闲都不画。 */
 export function StatusDot({ bot, className }: { bot: BotRow; className?: string }) {
-  const waiting = needsOwner(bot.status);
-  if (!waiting && !bot.running) return null;
+  if (!needsOwner(bot.status)) return null;
   return (
     <span
       role="img"
       aria-label={statusLabel(bot.status)}
-      className={cn("size-3 rounded-full shadow-[0_0_0_2.5px_var(--color-ground)]", waiting ? "bg-wait-dot" : "animate-breathe bg-accent", className)}
+      className={cn("size-3 rounded-full bg-wait-dot shadow-[0_0_0_2.5px_var(--color-ground)]", className)}
     />
   );
 }

@@ -9,9 +9,9 @@ import { needsOwner, statusLabel } from "./model";
 /** 名字、等你的点。窄屏上头像在上面，名字自己是一枚小胶囊，上沿被头像压住一点。 */
 const pill = "flex max-w-full min-w-0 items-center gap-2 narrow:-mt-2.5 narrow:h-8 narrow:rounded-full narrow:bg-float narrow:px-3.5 narrow:shadow-ring-control";
 
-/** 宽屏上平时不画箭头，指着或用键盘选中时胶囊往右长出来；用负外边距抵掉长出的宽度，头像和名字不动。触屏没有指着，一直画。 */
-const grow = "min-[901px]:pointer-fine:hover:-mr-5 min-[901px]:pointer-fine:hover:max-w-[calc(100%+1.25rem)] min-[901px]:pointer-fine:focus-visible:-mr-5 min-[901px]:pointer-fine:focus-visible:max-w-[calc(100%+1.25rem)] motion-safe:transition-[background-color,margin]";
-const arrow = "flex shrink-0 justify-end overflow-hidden motion-safe:transition-[width] min-[901px]:-ml-2 min-[901px]:w-5 min-[901px]:pointer-fine:w-0 min-[901px]:pointer-fine:group-hover:w-5 min-[901px]:pointer-fine:group-focus-visible:w-5";
+/** 宽屏上平时不画箭头，指着或用键盘选中时胶囊往右长出来。长的只是底（`::before`），箭头叠在长出的那截上，都不参与排版，名字才不会被挤成省略号。触屏没有指着，一直画。 */
+const grow = "min-[901px]:pointer-fine:relative min-[901px]:pointer-fine:isolate min-[901px]:pointer-fine:bg-transparent min-[901px]:pointer-fine:hover:bg-transparent min-[901px]:pointer-fine:shadow-none min-[901px]:pointer-fine:before:absolute min-[901px]:pointer-fine:before:inset-0 min-[901px]:pointer-fine:before:-z-10 min-[901px]:pointer-fine:before:rounded-full min-[901px]:pointer-fine:before:bg-float min-[901px]:pointer-fine:before:shadow-ring-control min-[901px]:pointer-fine:hover:before:-right-5 min-[901px]:pointer-fine:hover:before:bg-hover-on-white min-[901px]:pointer-fine:focus-visible:before:-right-5 min-[901px]:pointer-fine:focus-visible:outline-none min-[901px]:pointer-fine:focus-visible:before:outline-2 min-[901px]:pointer-fine:focus-visible:before:outline-offset-2 min-[901px]:pointer-fine:focus-visible:before:outline-focus motion-safe:before:transition-[right,background-color]";
+const arrow = "size-3 shrink-0 text-faint min-[901px]:pointer-fine:absolute min-[901px]:pointer-fine:-right-1.5 min-[901px]:pointer-fine:opacity-0 min-[901px]:pointer-fine:group-hover:opacity-100 min-[901px]:pointer-fine:group-focus-visible:opacity-100 motion-safe:transition-opacity";
 
 /** 任务页顶栏多出来的：短号与此刻的状态。 */
 export interface TaskHeader {
@@ -40,9 +40,7 @@ export function BotHeader({ bot, title, main, task, open, onOpen }: { bot?: BotR
         {waiting ? (
           <span role="img" aria-label={statusLabel(bot.status)} className="size-2 shrink-0 rounded-full bg-wait-dot" />
         ) : (
-          <span className={arrow}>
-            <Icon name="right" className="size-3 shrink-0 text-faint" />
-          </span>
+          <Icon name="right" className={arrow} />
         )}
         </span>
       </button>

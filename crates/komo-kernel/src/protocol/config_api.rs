@@ -600,6 +600,59 @@ pub struct EnabledRequest {
     pub enabled: bool,
 }
 
+/// `GET /v1/acp`：能把活交出去的外部 agent（`docs/acp.md` §1），也是改完之后的回应。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct AcpAgentsResponse {
+    pub agents: Vec<AcpAgentView>,
+}
+
+/// 一个外部 agent：配置里的，加上这台机器上装了、还没写进配置的常见几个。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct AcpAgentView {
+    pub name: String,
+    /// 整条启动命令，带参数。
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub env: Vec<String>,
+    pub enabled: bool,
+    /// 在跑 Gateway 的机器上找得到它的命令。
+    pub installed: bool,
+    /// 写进配置了；`false` 是自动认出来的。
+    pub configured: bool,
+}
+
+/// `PUT /v1/acp/{name}`：加一个或者改几项，没带的不动。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+#[serde(deny_unknown_fields)]
+pub struct AcpAgentRequest {
+    /// 整条启动命令；有空格的参数加引号。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// 空串 = 删掉说明。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// 带进子进程的变量名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+/// `POST /v1/acp/{name}/check`：真的起一次，看它会不会说 ACP、登录了没有。`problem` 没有就是能用。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct AcpCheckResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
 /// `GET /v1/skills`：每个 skill 一行（搜索路径顺序，同名被盖住的不列）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

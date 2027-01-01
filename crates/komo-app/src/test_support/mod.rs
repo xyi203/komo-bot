@@ -159,6 +159,7 @@ pub fn sample_snapshot() -> ConfigSnapshot {
             )]),
         },
         mcp: Default::default(),
+        acp: Default::default(),
         paths: PathsConfig {
             sessions_dir: "/tmp/komo/sessions".into(),
             skill_dirs: vec![],

@@ -2762,6 +2762,46 @@ async fn bot_tools_follow_bash_and_stay_out_of_the_sandbox() {
     }
 }
 
+/// 没配置外部 agent 就没有 `tools.agent`；加上之后不用重启就有，沙箱里的任务始终没有。
+#[tokio::test]
+async fn the_agent_tool_follows_the_config_and_stays_out_of_the_sandbox() {
+    let name = crate::agent::AGENT_TOOL;
+    let config = config_with("", NO_MEMORY);
+    let world = World::new(&config, finisher()).await;
+    let parent = world.conversation(Some(agent("assistant"))).await;
+    let set = world.hooks().tools(parent).await.unwrap();
+    assert!(!set.surface().allows(name));
+
+    world
+        .gateway
+        .write_config(&format!("{config}\n[acp.agents.agy]\ncommand = \"agy\"\n"));
+    world.gateway.reload().await;
+    let set = world.hooks().tools(parent).await.unwrap();
+    let listed = set.get(name).and_then(|tool| tool.namespace()).unwrap();
+    assert!(listed.description.unwrap().contains("agy"));
+    let ops = world.gateway.state().config_ops();
+    let switch = |enabled| komo_kernel::protocol::http::AcpAgentRequest {
+        enabled: Some(enabled),
+        ..Default::default()
+    };
+    ops.put_agent("agy", &switch(false)).await.unwrap();
+    let set = world.hooks().tools(parent).await.unwrap();
+    assert!(!set.surface().allows(name), "关掉就没有");
+    ops.put_agent("agy", &switch(true)).await.unwrap();
+
+    let data_dir = world.gateway.state().snapshot().start_only.data_dir.clone();
+    let clone = data_dir.join("worktrees/w1");
+    std::fs::create_dir_all(&clone).unwrap();
+    let worker = world
+        .task_conversation(parent, None, move |doc| TaskDoc {
+            workdir: Some(clone.display().to_string()),
+            ..doc
+        })
+        .await;
+    let set = world.hooks().tools(worker).await.unwrap();
+    assert!(!set.surface().allows(name));
+}
+
 /// 自己连的应用只有这个 bot 用得到，而且替掉全局那份；别的 bot 连的看不见。
 #[tokio::test]
 async fn a_bot_uses_its_own_sign_in_and_never_another_bots() {

@@ -20,11 +20,19 @@ pub(crate) fn surface_for(
     resolved: &Resolved,
     catalog: &[String],
 ) -> AgentSurface {
-    let surface = crate::agent::surface_of(
+    let mut surface = crate::agent::surface_of(
         &resolved.profile,
         catalog,
         &crate::bot_files::bot_dir_of(config, &resolved.agent_id).join("bot.toml"),
     );
+    if !config.acp.values().any(|agent| agent.enabled) {
+        let names = surface.names().iter();
+        surface = AgentSurface::new(
+            names
+                .filter(|name| *name != crate::agent::AGENT_TOOL)
+                .cloned(),
+        );
+    }
     let profile = &resolved.profile;
     let servers = config.mcp.keys();
     let off: Vec<&String> = servers

@@ -4,8 +4,9 @@ import {
   putProvider,
   useConfigEnv,
   useConfigModels,
+  useDeleteAcpAgent,
 } from "@komo/api";
-import type { ProviderEntry } from "@komo/protocol";
+import type { AcpAgentView, ProviderEntry } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { Icon } from "@/components/icon";
@@ -14,13 +15,15 @@ import { Button } from "@/components/ui/button";
 import { errorText } from "@/lib/errors";
 import { m } from "@/paraglide/messages.js";
 import { AddCard, Group, KState, LinkRow, Notice, TextButton, Tag } from "../controls";
+import { AgentForm } from "../models/agent-form";
 import { isCustomProvider } from "../models/defs";
 import { ProviderForm, type ProviderSubmit } from "../models/provider-form";
 import { SectionHead } from "../section-head";
 import { selectSettingsSection } from "../store";
 import { useConfigEdit } from "../use-config-edit";
+import { AgentsGroup } from "./agents-group";
 
-type Editing = { kind: "provider"; id: string } | { kind: "new-provider" };
+type Editing = { kind: "provider"; id: string } | { kind: "new-provider" } | { kind: "agent"; agent: AcpAgentView | null };
 
 /**
  * 设置·模型（docs/web.md §15）：上面两个选择（默认、主对话），下面是提供商列表；
@@ -97,6 +100,19 @@ export function ModelsSection() {
         {m.settings_sec_models()}
       </TextButton>
     );
+    if (editing.kind === "agent") {
+      const { agent } = editing;
+      return (
+        <>
+          {back}
+          <SectionHead title={agent ? agent.name : m.agents_add()} />
+          <FormCard>
+            <AgentForm agent={agent} onDone={idle} />
+          </FormCard>
+          {agent?.configured && <AgentDelete name={agent.name} onDone={idle} />}
+        </>
+      );
+    }
     if (editing.kind === "new-provider") {
       return (
         <>
@@ -200,12 +216,30 @@ export function ModelsSection() {
         <Icon name="plus" className="size-3.5" />
         {m.models_add_provider()}
       </AddCard>
+      <AgentsGroup onEdit={(agent) => setEditing({ kind: "agent", agent })} />
       <div className="mt-8">
         <Group>
           <EnvRow />
         </Group>
       </div>
     </>
+  );
+}
+
+function AgentDelete({ name, onDone }: { name: string; onDone: () => void }) {
+  const remove = useDeleteAcpAgent();
+  const [open, setOpen] = useState(false);
+  return (
+    <DeleteArea
+      open={open}
+      onOpen={() => setOpen(true)}
+      text={m.agents_del()}
+      id={name}
+      busy={remove.isPending}
+      failure={remove.isError ? errorText(remove.error) : undefined}
+      onSure={() => remove.mutate(name, { onSuccess: onDone })}
+      onCancel={() => setOpen(false)}
+    />
   );
 }
 

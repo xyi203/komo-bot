@@ -9,9 +9,13 @@ use komo_kernel::types::ContentHash;
 use komo_kernel::types::plan::{ExecutionPlan, Operation};
 use komo_kernel::types::refs::ToolResultStatus;
 use komo_kernel::types::tool::{ToolContext, ToolError, ToolOutput};
+use komo_tools::acp::{Answer, Permission, quote};
+use komo_tools::tools::paths::real_path;
+use komo_tools::tools::protect::Protected;
 use serde_json::json;
 
 use crate::App;
+use crate::app::protected_paths;
 use crate::card::shell::{self, Place, Risk};
 use crate::card::{Ask, NewRule, Verdict, app_title, readonly, tool_rule, verb};
 use crate::error::OperationError;
@@ -53,18 +57,8 @@ pub(super) async fn before(
     let Some(need) = need(app, plan, ctx, outward, always) else {
         return Ok(());
     };
-    let subject = ContentHash::of_json(&need.subject).map_err(|error| failed(error.to_string()))?;
     let title = need.title.clone();
-    let ask = Ask {
-        session: ctx.session.clone(),
-        call: ctx.call.to_string(),
-        subject: subject.to_string(),
-        title: need.title,
-        detail: need.detail,
-        place: need.place,
-        rules: need.rules,
-    };
-    match app.cards().ask(ask).await {
+    match ask(app, ctx, ctx.call.to_string(), need).await {
         Ok(Verdict::Pass) => Ok(()),
         Ok(Verdict::Waiting { card }) => Err(ToolError::Denied {
             reason: format!(
@@ -72,7 +66,80 @@ pub(super) async fn before(
                  别的事能做的接着做，做完就结束这一轮；用户点了会叫醒你，同意了就把这一步一字不差地单独再做一次"
             ),
         }),
-        Err(OperationError(error)) => Err(failed(format!("没有执行：{}", error.message))),
+        Err(message) => Err(failed(format!("没有执行：{message}"))),
+    }
+}
+
+async fn ask(app: &App, ctx: &ToolContext, call: String, need: Need) -> Result<Verdict, String> {
+    let subject = ContentHash::of_json(&need.subject).map_err(|error| error.to_string())?;
+    let ask = Ask {
+        session: ctx.session.clone(),
+        call,
+        subject: subject.to_string(),
+        title: need.title,
+        detail: need.detail,
+        place: need.place,
+        rules: need.rules,
+    };
+    let verdict = app.cards().ask(ask).await;
+    verdict.map_err(|OperationError(error)| error.message)
+}
+
+/// 别的 agent 动手之前来问（`docs/acp.md` §3）：命令和删除照 Bot 自己的规则，改文件只挡 Komo 自己的状态，
+/// 看不懂的都问用户。
+pub(super) async fn agent_asks(
+    app: &App,
+    ctx: &ToolContext,
+    agent: &str,
+    request: Permission,
+) -> Answer {
+    let need = match (&request.command, request.kind.as_str()) {
+        (Some(command), _) => command_need(app, command, &request.cwd, ctx),
+        (None, "read" | "search" | "fetch" | "think") => None,
+        (None, "delete") if !request.paths.is_empty() => {
+            let paths = request
+                .paths
+                .iter()
+                .map(|path| quote(&path.to_string_lossy()));
+            let command = format!("rm -- {}", paths.collect::<Vec<_>>().join(" "));
+            command_need(app, &command, &request.cwd, ctx)
+        }
+        (None, "edit" | "move") if !request.paths.is_empty() => None,
+        _ => Some(Need {
+            title: "做一件 Komo 看不懂的事".into(),
+            detail: request.title.clone(),
+            place: Some(shown(&request.cwd)),
+            rules: Vec::new(),
+            subject: json!({ "title": request.title, "cwd": request.cwd }),
+        }),
+    };
+    if matches!(request.kind.as_str(), "edit" | "move" | "delete") {
+        let config = app.snapshot();
+        let protected = Protected::new(protected_paths(&config, app.config.home()));
+        for path in &request.paths {
+            let real = real_path(path);
+            if let Err(error) = real.and_then(|path| protected.check(&path)) {
+                return Answer::Stop(format!("它要改的文件不能改：{error}"));
+            }
+        }
+    }
+    let Some(mut need) = need else {
+        return Answer::Allow;
+    };
+    need.title = format!("{agent} 要{}", need.title);
+    // Bot 自己的同一条命令另算：用户允许的是这个 agent 做。
+    need.subject = json!({ "agent": agent, "subject": need.subject });
+    let (title, detail) = (need.title.clone(), need.detail.clone());
+    // 同一次调用里它可能来问好几回，一次允许只管一回。
+    let call = format!("{}:{}", ctx.call, request.call);
+    match ask(app, ctx, call, need).await {
+        Ok(Verdict::Pass) => Answer::Allow,
+        Ok(Verdict::Waiting { card }) => Answer::Stop(format!(
+            "{title}，还没做：{detail}\n卡片 #{card} 已经给用户了，不用再问一遍，也不要替它做或让它换个写法。\
+             别的事能做的接着做，做完就结束这一轮；用户点了会叫醒你，同意了就带上 session 告诉它\
+             「用户同意了，把刚才那一步一字不差地再做一次，然后接着做完」"
+        )),
+        Err(message) => Answer::Stop(format!("{title}，没能问用户，没有做：{message}")),
     }
 }
 
@@ -160,35 +227,7 @@ fn need(
 ) -> Option<Need> {
     match &plan.operation {
         Operation::ShellCommand { command } => {
-            let cwd = plan.cwd.as_ref().unwrap_or(&ctx.cwd);
-            let risks = risks(app, command, cwd, ctx);
-            if risks.is_empty() {
-                return None;
-            }
-            let mut titles: Vec<&str> = Vec::new();
-            for risk in &risks {
-                if !titles.contains(&risk.title.as_str()) {
-                    titles.push(&risk.title);
-                }
-            }
-            let title = titles.join("、");
-            let rules: Option<Vec<NewRule>> = risks
-                .iter()
-                .map(|risk| {
-                    risk.rule.as_ref().map(|rule| NewRule {
-                        kind: PermissionKind::Command,
-                        key: rule.key.clone(),
-                        label: rule.label.clone(),
-                    })
-                })
-                .collect();
-            Some(Need {
-                title,
-                detail: command.trim().to_owned(),
-                place: Some(shown(cwd)),
-                rules: rules.unwrap_or_default(),
-                subject: json!({ "command": command.trim(), "cwd": cwd }),
-            })
+            command_need(app, command, plan.cwd.as_ref().unwrap_or(&ctx.cwd), ctx)
         }
         Operation::McpCall {
             server,
@@ -221,6 +260,38 @@ fn need(
         }
         _ => None,
     }
+}
+
+/// 这条命令要不要先问。
+fn command_need(app: &App, command: &str, cwd: &Path, ctx: &ToolContext) -> Option<Need> {
+    let risks = risks(app, command, cwd, ctx);
+    if risks.is_empty() {
+        return None;
+    }
+    let mut titles: Vec<&str> = Vec::new();
+    for risk in &risks {
+        if !titles.contains(&risk.title.as_str()) {
+            titles.push(&risk.title);
+        }
+    }
+    let title = titles.join("、");
+    let rules: Option<Vec<NewRule>> = risks
+        .iter()
+        .map(|risk| {
+            risk.rule.as_ref().map(|rule| NewRule {
+                kind: PermissionKind::Command,
+                key: rule.key.clone(),
+                label: rule.label.clone(),
+            })
+        })
+        .collect();
+    Some(Need {
+        title,
+        detail: command.trim().to_owned(),
+        place: Some(shown(cwd)),
+        rules: rules.unwrap_or_default(),
+        subject: json!({ "command": command.trim(), "cwd": cwd }),
+    })
 }
 
 /// 给人看的目录：家目录写成 `~`。

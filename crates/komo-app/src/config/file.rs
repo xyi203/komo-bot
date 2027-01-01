@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use komo_kernel::protocol::config::{
-    CompactionConfig, ConfigSnapshot, DEFAULT_GOOGLE_SECRET_ENV, DEFAULT_HINDSIGHT_MIN_RERANKER,
-    DEFAULT_OIDC_SECRET_ENV, DEFAULT_TELEGRAM_TOKEN_ENV, ExecutionConfig, GOOGLE_ISSUER,
-    HINDSIGHT_MIN_RERANKER_ENV, HindsightConfig, KeyPath, McpExposure, McpOauthClient,
-    McpServerConfig, McpTransport, MemoryConfig, OidcConfig, OwnApp, PathsConfig, PushConfig,
-    SourceFile, StartOnly, TelegramConfig, own_app_name,
+    AcpAgentConfig, CompactionConfig, ConfigSnapshot, DEFAULT_GOOGLE_SECRET_ENV,
+    DEFAULT_HINDSIGHT_MIN_RERANKER, DEFAULT_OIDC_SECRET_ENV, DEFAULT_TELEGRAM_TOKEN_ENV,
+    ExecutionConfig, GOOGLE_ISSUER, HINDSIGHT_MIN_RERANKER_ENV, HindsightConfig, KeyPath,
+    McpExposure, McpOauthClient, McpServerConfig, McpTransport, MemoryConfig, OidcConfig, OwnApp,
+    PathsConfig, PushConfig, SourceFile, StartOnly, TelegramConfig, own_app_name,
 };
 use komo_kernel::types::agent::{AgentConfig, LookAroundConfig, LookAroundFrequency};
 use komo_kernel::types::memory::{MemoryScope, MemoryScopeParseError};
@@ -67,6 +67,8 @@ pub(super) struct FileConfig {
     pub channels: std::collections::BTreeMap<String, RetiredChannelSection>,
     #[serde(default)]
     pub mcp: McpSection,
+    #[serde(default)]
+    pub acp: AcpSection,
     #[serde(default)]
     pub telemetry: TelemetrySection,
 }
@@ -467,6 +469,13 @@ impl LookAroundSection {
                 .filter(|text| !text.is_empty()),
         }
     }
+}
+
+/// `[acp.agents.<name>]`（`docs/acp.md`）。
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct AcpSection {
+    #[serde(default)]
+    pub agents: BTreeMap<String, AcpAgentConfig>,
 }
 
 /// `[mcp.servers.<name>]`（`docs/mcp.md`）。`command` 与 `url` 恰好写一个。
@@ -906,6 +915,7 @@ pub(super) fn assemble(
             owner: file.owner.into_owner(),
             paths,
             mcp,
+            acp: file.acp.agents,
             credentials,
             loaded_at: now,
             sources: all_sources.stamps(),

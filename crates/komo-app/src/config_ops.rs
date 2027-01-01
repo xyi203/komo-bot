@@ -8,10 +8,11 @@ use std::sync::Arc;
 
 use komo_kernel::protocol::config::{ConfigIssue, IssueSeverity, KeyPath};
 use komo_kernel::protocol::http::{
-    ConfigCheckResponse, ConfigEditResponse, ConfigEnvResponse, ConfigModelsResponse,
-    ConfigReloadResponse, ConfigSettingsResponse, ConfigVersionRequest, EnvSetRequest, ErrorCode,
-    McpServersResponse, ModelMenuEntry, ModelsResponse, ProviderModelsRequest,
-    ProviderModelsResponse, ProviderUpsertRequest, SettingRequest, ToolPermission,
+    AcpAgentRequest, AcpAgentView, AcpAgentsResponse, AcpCheckResponse, ConfigCheckResponse,
+    ConfigEditResponse, ConfigEnvResponse, ConfigModelsResponse, ConfigReloadResponse,
+    ConfigSettingsResponse, ConfigVersionRequest, EnvSetRequest, ErrorCode, McpServersResponse,
+    ModelMenuEntry, ModelsResponse, ProviderModelsRequest, ProviderModelsResponse,
+    ProviderUpsertRequest, SettingRequest, ToolPermission,
 };
 use komo_kernel::types::model::{CatalogModel, ModelConfig};
 
@@ -337,6 +338,70 @@ impl ConfigOps {
         })
         .await?;
         self.apps().await
+    }
+
+    /// `GET /v1/acp`：配置里的，加上这台机器上装了、还没写进配置的常见几个（算关着）。
+    pub fn agents(&self) -> AcpAgentsResponse {
+        use komo_tools::acp::{find, line};
+        let config = self.app.snapshot();
+        let mut agents: Vec<AcpAgentView> = config
+            .acp
+            .iter()
+            .map(|(name, agent)| AcpAgentView {
+                name: name.clone(),
+                command: line(&agent.command, &agent.args),
+                description: agent.description.clone(),
+                env: agent.env.clone(),
+                enabled: agent.enabled,
+                installed: find(&agent.command).is_some(),
+                configured: true,
+            })
+            .collect();
+        for (name, args, about) in crate::config::KNOWN_AGENTS {
+            if !config.acp.contains_key(*name) && find(name).is_some() {
+                agents.push(AcpAgentView {
+                    name: (*name).into(),
+                    command: line(name, args),
+                    description: Some((*about).into()),
+                    env: Vec::new(),
+                    enabled: false,
+                    installed: true,
+                    configured: false,
+                });
+            }
+        }
+        AcpAgentsResponse { agents }
+    }
+
+    /// `PUT /v1/acp/{name}`：加一个外部 agent 或者改几项（持久，热重载生效）。不比版本，同上。
+    pub async fn put_agent(
+        &self,
+        name: &str,
+        change: &AcpAgentRequest,
+    ) -> OperationResult<AcpAgentsResponse> {
+        self.write_config(None, |config, _| {
+            Ok((Some(crate::config::put_agent(config, name, change)?), None))
+        })
+        .await?;
+        Ok(self.agents())
+    }
+
+    /// `DELETE /v1/acp/{name}`
+    pub async fn remove_agent(&self, name: &str) -> OperationResult<AcpAgentsResponse> {
+        self.write_config(None, |config, _| {
+            Ok((Some(crate::config::remove_agent(config, name)?), None))
+        })
+        .await?;
+        Ok(self.agents())
+    }
+
+    /// `POST /v1/acp/{name}/check`：真的起一次，不说话。
+    pub async fn check_agent(&self, name: &str) -> OperationResult<AcpCheckResponse> {
+        if !self.app.snapshot().acp.contains_key(name) {
+            return Err(OperationError::not_found(format!("agent `{name}`")));
+        }
+        let problem = crate::runtime::agents::problem(&self.app, name).await;
+        Ok(AcpCheckResponse { problem })
     }
 
     /// `POST /v1/mcp/{name}/disconnect`：整台关掉，并删掉存着的登录。

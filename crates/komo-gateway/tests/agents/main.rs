@@ -19,6 +19,7 @@ use komo_gateway::service::test_support::harness::{DEFAULT_BOT_ID, FakeLlm, call
 use komo_gateway::service::test_support::write_bot;
 use komo_kernel::types::turn::{LlmError, Round, RoundInput, TurnRequest};
 
+mod acp;
 mod durable_profile;
 
 // ---------------------------------------------------------------- 配置

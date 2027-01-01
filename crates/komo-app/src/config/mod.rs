@@ -38,10 +38,10 @@ pub use bots::{
     slug_from_name,
 };
 pub use edit::{
-    CatalogRow, EditError, LookAroundPatch, ModelFields, ProviderFields, config_version, env_view,
-    models_view, remove_env_value, remove_model, remove_provider, rename_provider, set_env_value,
-    set_env_values, set_mcp_server_enabled, set_mcp_tools_enabled, set_provider_models,
-    upsert_model, upsert_provider,
+    CatalogRow, EditError, KNOWN_AGENTS, LookAroundPatch, ModelFields, ProviderFields,
+    config_version, env_view, models_view, put_agent, remove_agent, remove_env_value, remove_model,
+    remove_provider, rename_provider, set_env_value, set_env_values, set_mcp_server_enabled,
+    set_mcp_tools_enabled, set_provider_models, upsert_model, upsert_provider,
 };
 pub use env::{
     HomeError, KOMO_HOME, KOMO_LISTEN, env_override, key_dir, resolve_home, secrets_from_text,

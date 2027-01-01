@@ -9,7 +9,8 @@
 use std::collections::BTreeMap;
 
 use komo_kernel::protocol::http::{
-    ConfigEnvResponse, ConfigModelEntry, ConfigModelsResponse, EnvVarEntry, ProviderEntry,
+    AcpAgentRequest, ConfigEnvResponse, ConfigModelEntry, ConfigModelsResponse, EnvVarEntry,
+    ProviderEntry,
 };
 use komo_kernel::types::agent::{AgentConfig, LookAroundFrequency};
 use komo_kernel::types::digest::ContentHash;
@@ -630,6 +631,130 @@ pub fn set_mcp_server_enabled(
     Ok(doc.to_string())
 }
 
+/// 常见的外部 agent：命令和进入 ACP 的参数、是谁家的。这台机器上装了就列出来，打开时照这里写一份。
+/// 参数照 ACP 登记表（agentclientprotocol.com 的 registry）。
+pub const KNOWN_AGENTS: &[(&str, &[&str], &str)] = &[
+    ("agy", &["acp"], "Google Antigravity"),
+    ("claude-agent-acp", &[], "Claude Agent"),
+    ("codex-acp", &[], "Codex"),
+    ("copilot", &["--acp"], "GitHub Copilot"),
+    ("cursor-agent", &["acp"], "Cursor"),
+    ("gemini", &["--acp"], "Gemini CLI"),
+    ("goose", &["acp"], "goose"),
+    ("kimi", &["acp"], "Kimi CLI"),
+    ("opencode", &["acp"], "OpenCode"),
+    ("qwen", &["--acp"], "Qwen Code"),
+];
+
+/// 加一个外部 agent 或者改几项：`[acp.agents.<name>]`，没带的、没变的不动。配置里还没有又没给命令的，
+/// 按 [`KNOWN_AGENTS`] 写一份。
+pub fn put_agent(
+    config_text: &str,
+    name: &str,
+    change: &AcpAgentRequest,
+) -> Result<String, EditError> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_-.".contains(c);
+    if name.is_empty() || name.len() > 64 || !name.chars().all(plain) {
+        return Err(EditError::Invalid(
+            "agent 的名字只能用字母、数字、_、- 和 .，最多 64 个字".into(),
+        ));
+    }
+    let command = match &change.command {
+        Some(line) => {
+            let words = komo_tools::acp::words(line).map_err(EditError::Invalid)?;
+            if words.first().is_none_or(|word| word.trim().is_empty()) {
+                return Err(EditError::Invalid("要写启动命令".into()));
+            }
+            Some(words)
+        }
+        None => None,
+    };
+    let mut doc = parse(config_text)?;
+    let agents = ["acp", "agents"]
+        .iter()
+        .try_fold(
+            doc.as_table_mut() as &mut dyn toml_edit::TableLike,
+            |table, key| {
+                let mut section = Table::new();
+                section.set_implicit(true);
+                table
+                    .entry(key)
+                    .or_insert(Item::Table(section))
+                    .as_table_like_mut()
+            },
+        )
+        .ok_or_else(|| EditError::Invalid("[acp.agents] 不是一张表，先在文件里改".into()))?;
+    if !agents.contains_key(name) {
+        let mut agent = Table::new();
+        if command.is_none() {
+            let (command, args, about) = KNOWN_AGENTS
+                .iter()
+                .find(|(known, ..)| *known == name)
+                .ok_or_else(|| EditError::NotFound(format!("agent `{name}`")))?;
+            agent.insert("command", value(*command));
+            agent.insert("args", value(args.iter().copied().collect::<Array>()));
+            agent.insert("description", value(*about));
+        }
+        agents.insert(name, Item::Table(agent));
+    }
+    let agent = agents
+        .get_mut(name)
+        .and_then(Item::as_table_like_mut)
+        .ok_or_else(|| {
+            EditError::Invalid(format!("[acp.agents.{name}] 不是一张表，先在文件里改"))
+        })?;
+    let list = |agent: &dyn toml_edit::TableLike, key: &str| -> Vec<String> {
+        let items = agent.get(key).and_then(Item::as_array);
+        let items = items.into_iter().flatten().filter_map(|item| item.as_str());
+        items.map(str::to_owned).collect()
+    };
+    let text = |agent: &dyn toml_edit::TableLike, key: &str| {
+        let text = agent.get(key).and_then(Item::as_str);
+        text.unwrap_or_default().to_owned()
+    };
+    if let Some(words) = command {
+        if text(agent, "command") != words[0] {
+            agent.insert("command", value(&words[0]));
+        }
+        if list(agent, "args") != words[1..] {
+            agent.insert("args", value(words[1..].iter().collect::<Array>()));
+        }
+    }
+    if let Some(about) = change.description.as_deref().map(str::trim) {
+        if about.is_empty() {
+            agent.remove("description");
+        } else if text(agent, "description") != about {
+            agent.insert("description", value(about));
+        }
+    }
+    if let Some(env) = &change.env {
+        for name in env {
+            check_env_name(name)?;
+        }
+        if env.is_empty() {
+            agent.remove("env");
+        } else if list(agent, "env") != *env {
+            agent.insert("env", value(env.iter().collect::<Array>()));
+        }
+    }
+    match change.enabled {
+        Some(true) => drop(agent.remove("enabled")),
+        Some(false) => drop(agent.insert("enabled", value(false))),
+        None => {}
+    }
+    Ok(doc.to_string())
+}
+
+pub fn remove_agent(config_text: &str, name: &str) -> Result<String, EditError> {
+    let mut doc = parse(config_text)?;
+    doc.get_mut("acp")
+        .and_then(|acp| acp.get_mut("agents"))
+        .and_then(Item::as_table_like_mut)
+        .and_then(|agents| agents.remove(name))
+        .ok_or_else(|| EditError::NotFound(format!("agent `{name}`")))?;
+    Ok(doc.to_string())
+}
+
 pub fn set_mcp_tools_enabled(
     config_text: &str,
     name: &str,
@@ -859,6 +984,18 @@ fn env_references(doc: &DocumentMut) -> BTreeMap<String, Vec<String>> {
                 if let Some(name) = name.as_str() {
                     add(name, format!("MCP {server}"));
                 }
+            }
+        }
+    }
+    if let Some(agents) = doc
+        .get("acp")
+        .and_then(|acp| acp.get("agents"))
+        .and_then(Item::as_table)
+    {
+        for (agent, item) in agents.iter() {
+            let names = item.get("env").and_then(Item::as_array);
+            for name in names.into_iter().flatten().filter_map(|name| name.as_str()) {
+                add(name, format!("agent {agent}"));
             }
         }
     }
@@ -1344,6 +1481,81 @@ enabled = false
             set_mcp_server_enabled("= not toml", "search", false),
             Err(EditError::Unreadable(_))
         ));
+    }
+
+    fn agent(change: serde_json::Value) -> AcpAgentRequest {
+        serde_json::from_value(change).unwrap()
+    }
+
+    #[test]
+    fn switching_a_known_agent_on_writes_it_once_and_off_keeps_what_was_written() {
+        let config = "# 我的配置\n[models]\ndefault = \"main\"\n";
+        let (enable, disable) = (
+            agent(serde_json::json!({ "enabled": true })),
+            agent(serde_json::json!({ "enabled": false })),
+        );
+        let on = put_agent(config, "agy", &enable).unwrap();
+        assert!(on.starts_with(config), "{on}");
+        assert!(
+            on.contains("[acp.agents.agy]\ncommand = \"agy\"\nargs = [\"acp\"]\n"),
+            "{on}"
+        );
+        assert_eq!(put_agent(&on, "agy", &enable).unwrap(), on);
+
+        let mine = on.replace("command = \"agy\"", "command = \"/opt/agy\" # 自己装的");
+        let off = put_agent(&mine, "agy", &disable).unwrap();
+        assert!(
+            off.contains("# 自己装的") && off.contains("enabled = false"),
+            "{off}"
+        );
+        assert_eq!(put_agent(&off, "agy", &enable).unwrap(), mine);
+
+        assert!(matches!(
+            put_agent(config, "nope", &enable),
+            Err(EditError::NotFound(_))
+        ));
+        assert!(matches!(
+            put_agent("acp = 1\n", "agy", &enable),
+            Err(EditError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn any_agent_can_be_added_changed_and_removed() {
+        let config = "[models]\ndefault = \"main\"\n";
+        let added = agent(serde_json::json!({
+            "command": "npx -y 'my agent' --acp", "description": " 写代码 ", "env": ["MY_KEY"]
+        }));
+        let text = put_agent(config, "my.agent", &added).unwrap();
+        let read = |text: &str| {
+            let doc: toml_edit::DocumentMut = text.parse().unwrap();
+            doc["acp"]["agents"]["my.agent"].to_string()
+        };
+        assert_eq!(
+            read(&text),
+            "command = \"npx\"\nargs = [\"-y\", \"my agent\", \"--acp\"]\n\
+             description = \"写代码\"\nenv = [\"MY_KEY\"]\n"
+        );
+        assert_eq!(put_agent(&text, "my.agent", &added).unwrap(), text);
+
+        let changed = agent(serde_json::json!({ "command": "mine", "description": "", "env": [] }));
+        let less = put_agent(&text, "my.agent", &changed).unwrap();
+        assert_eq!(read(&less), "command = \"mine\"\nargs = []\n");
+
+        assert_eq!(remove_agent(&less, "my.agent").unwrap(), config);
+        assert!(matches!(
+            remove_agent(config, "my.agent"),
+            Err(EditError::NotFound(_))
+        ));
+        for (name, change) in [
+            ("有空格 ", serde_json::json!({ "command": "x" })),
+            ("x", serde_json::json!({ "command": "  " })),
+            ("x", serde_json::json!({ "command": "a 'b" })),
+            ("x", serde_json::json!({ "command": "a", "env": ["A B"] })),
+        ] {
+            let refused = put_agent(config, name, &agent(change));
+            assert!(matches!(refused, Err(EditError::Invalid(_))), "{refused:?}");
+        }
     }
 
     /// 单个工具：关 = 加进 `disabled_tools`（去重、排序），开 = 摘掉，摘空了连键一起删；注释保留。

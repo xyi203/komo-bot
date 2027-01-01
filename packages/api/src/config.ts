@@ -3,6 +3,9 @@
 // 三份视图（`models` / `settings` / `env`）共用一个 `version`：任何一次写都带读到的 version，文件在别处被改过 Gateway 回 409。
 // 写的回应（`ConfigEditResponse`）带回新的三份视图，`applyConfigEdit` 把它们写回各自的缓存。
 import type {
+  AcpAgentRequest,
+  AcpAgentsResponse,
+  AcpCheckResponse,
   ConfigCheckResponse,
   ConfigEditResponse,
   ConfigEnvResponse,
@@ -17,7 +20,7 @@ import type {
   ToolPermissionRequest,
   SkillsResponse,
 } from "@komo/protocol";
-import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { get, post, request } from "./http";
 import { keys } from "./keys";
 
@@ -29,6 +32,7 @@ export const configKeys = {
   settings: ["config", "settings"] as const,
   env: ["config", "env"] as const,
   mcp: ["config", "mcp"] as const,
+  acp: ["config", "acp"] as const,
   skills: ["config", "skills"] as const,
 };
 
@@ -38,6 +42,7 @@ export const fetchConfigModels = () => get<ConfigModelsResponse>("/v1/config/mod
 export const fetchConfigSettings = () => get<ConfigSettingsResponse>("/v1/config/settings");
 export const fetchConfigEnv = () => get<ConfigEnvResponse>("/v1/config/env");
 export const fetchMcp = () => get<McpServersResponse>("/v1/mcp");
+export const fetchAcpAgents = () => get<AcpAgentsResponse>("/v1/acp");
 export const fetchSkills = () => get<SkillsResponse>("/v1/skills");
 
 // 写
@@ -61,6 +66,11 @@ export const disconnectMcp = (name: string) => post<McpServersResponse>(`/v1/mcp
 /** 这几个工具都改成这一档（直接做、有风险先问、每次先问、不许用）。回应同上。 */
 export const setToolPermission = (name: string, body: ToolPermissionRequest) =>
   request<McpServersResponse>("PUT", `/v1/mcp/${enc(name)}/permissions`, { body });
+/** 加一个外部 agent 或者改几项（持久，没带的不动）：回应是整张表。 */
+export const putAcpAgent = (name: string, body: AcpAgentRequest) => request<AcpAgentsResponse>("PUT", `/v1/acp/${enc(name)}`, { body });
+export const deleteAcpAgent = (name: string) => request<AcpAgentsResponse>("DELETE", `/v1/acp/${enc(name)}`);
+/** 真的起一次看能不能用，要等几秒到一分钟。 */
+export const checkAcpAgent = (name: string) => post<AcpCheckResponse>(`/v1/acp/${enc(name)}/check`);
 /** 技能开关（持久）：回应是整张技能表。 */
 export const setSkillEnabled = (name: string, enabled: boolean) =>
   request<SkillsResponse>("PUT", `/v1/skills/${enc(name)}`, { body: { enabled } });
@@ -107,6 +117,26 @@ export function useMcp(options: { poll?: boolean } = {}) {
     ...fresh,
     refetchInterval: (query) => (options.poll || query.state.data?.servers.some((server) => server.state === "connecting") ? 2000 : false),
   });
+}
+export function useAcpAgents() {
+  return useQuery({ queryKey: configKeys.acp, queryFn: fetchAcpAgents, ...fresh });
+}
+/** 改完把回应里的整张表写回缓存。 */
+function useAcpWrite<T>(write: (input: T) => Promise<AcpAgentsResponse>) {
+  const queryClient = useQueryClient();
+  return useMutation({ mutationFn: write, onSuccess: (data) => queryClient.setQueryData(configKeys.acp, data) });
+}
+export const usePutAcpAgent = () => useAcpWrite(({ name, body }: { name: string; body: AcpAgentRequest }) => putAcpAgent(name, body));
+export const useDeleteAcpAgent = () => useAcpWrite(deleteAcpAgent);
+
+const acpCheck = (name: string) => ({ queryKey: ["config", "acp-check", name] as const, queryFn: () => checkAcpAgent(name), retry: false });
+/** 最近一次试连的结果；自己不去试，由 `useCheckAcpAgent` 触发。 */
+export function useAcpCheck(name: string) {
+  return useQuery({ ...acpCheck(name), enabled: false });
+}
+export function useCheckAcpAgent() {
+  const queryClient = useQueryClient();
+  return (name: string) => queryClient.fetchQuery({ ...acpCheck(name), staleTime: 0 }).catch(() => undefined);
 }
 export function useSkills() {
   return useQuery({ queryKey: configKeys.skills, queryFn: fetchSkills, ...fresh });

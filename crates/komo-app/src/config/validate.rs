@@ -83,6 +83,7 @@ pub fn validate_with(snapshot: &ConfigSnapshot, caps: &EffortCapabilities) -> Ve
     check_compaction(snapshot, &mut issues);
     check_agents(snapshot, caps, &mut issues);
     check_mcp(snapshot, &mut issues);
+    check_acp(snapshot, &mut issues);
 
     issues.sort_by(|a, b| a.key.cmp(&b.key).then(a.severity.cmp(&b.severity)));
     issues
@@ -595,6 +596,18 @@ fn check_compaction(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
     }
 }
 
+/// `[acp.agents.<name>]`（`docs/acp.md`）。
+fn check_acp(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
+    for (name, agent) in &snapshot.acp {
+        if agent.command.trim().is_empty() {
+            issues.push(error(
+                &format!("acp.agents.{name}.command"),
+                "要写起它的命令，比如 agy",
+            ));
+        }
+    }
+}
+
 /// `[mcp.servers.<name>]`（`docs/mcp.md`）：名字要进工具名（`mcp__<name>__<tool>`），只能是
 /// 字母、数字、`_`、`-`；`read_only` / `outward` 写了白名单之外的工具是笔误，不会生效。
 fn check_mcp(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
@@ -741,6 +754,14 @@ mod tests {
             disabled_tools: vec![],
             own: None,
         }
+    }
+
+    #[test]
+    fn an_agent_without_a_command_is_refused() {
+        let mut snapshot = snapshot_fixture();
+        let agent = serde_json::from_value(serde_json::json!({ "command": " " })).unwrap();
+        snapshot.acp.insert("agy".into(), agent);
+        assert_eq!(keys(&validate(&snapshot)), vec!["acp.agents.agy.command"]);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import { deleteBot, keys, memoryProblem, useBotActivity, useLibrary, useMcp, useMemoryStatus, useSkills } from "@komo/api";
+import { deleteBot, keys, memoryProblem, useBotActivity, useLibrary, useMemoryStatus, useSkills } from "@komo/api";
 import type { BotDetail, BotRow } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
@@ -14,7 +14,7 @@ import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { BotAvatar } from "./bot-avatar";
-import { AppPlace, AppsPlace, SkillsPlace } from "./panel-abilities";
+import { SkillsPlace } from "./panel-abilities";
 import { AutomationPlace, AutomationsPlace, isOn, listed } from "./panel-automations";
 import { AvatarPlace, EditPlace } from "./panel-edit";
 import { LibraryPlace } from "./panel-library";
@@ -25,7 +25,7 @@ import { useSaveBot } from "./use-save-bot";
 
 /**
  * bot 资料页和它的设置（docs/web.md §2）：点对话顶上的名字打开，在对话右侧，手机上盖满整屏。分三层，都在这一栏里换：
- * 第一层是头像、名字和各项现在的状态，权限直接在这里选；第二层一项一页；第三层是单项里再往里的（头像、一条定时、一个应用）。
+ * 第一层是头像、名字和各项现在的状态，权限直接在这里选；第二层一项一页；第三层是单项里再往里的（头像、一条定时）。
  */
 export function BotPanel({ bot, onClose }: { bot: BotRow; onClose: () => void }) {
   const [path, setPath] = useState<PanelPlace[]>([]);
@@ -82,10 +82,6 @@ function Place({ bot, place, onOpen, onBack, onClose }: { bot: BotRow; place?: P
       return <LibraryPlace bot={bot} onBack={onBack} />;
     case "skills":
       return <SkillsPlace id={bot.id} onBack={onBack} />;
-    case "apps":
-      return <AppsPlace id={bot.id} onOpen={onOpen} onBack={onBack} />;
-    case "app":
-      return <AppPlace id={bot.id} name={place.name} onBack={onBack} />;
     case "trouble":
       return <TroublePlace id={bot.id} onOpen={onOpen} onBack={onBack} />;
     case "runs":
@@ -95,7 +91,7 @@ function Place({ bot, place, onOpen, onBack, onClose }: { bot: BotRow; place?: P
   }
 }
 
-/** 第一层：头像、名字、编辑；定时、资料库、技能、应用各一行写着现在的状态；权限。 */
+/** 第一层：头像、名字、编辑；定时、资料库、技能各一行写着现在的状态；权限。 */
 function Profile({ bot, onOpen, onClose }: { bot: BotRow; onOpen: (place: PanelPlace) => void; onClose: () => void }) {
   const memoryDown = memoryProblem(useMemoryStatus().data) === "down";
   return (
@@ -131,7 +127,6 @@ function Abilities({ detail, onOpen }: { detail: BotDetail; onOpen: (place: Pane
   const automations = useBotActivity(detail.id).data?.automations;
   const library = useLibrary(detail.id).data?.items;
   const skills = useSkills().data?.skills.filter((skill) => skill.enabled);
-  const apps = useMcp().data?.servers.filter((server) => server.enabled);
   // 还没取到就不写，免得先闪一下「没有」
   const count = (n: number | undefined, text: (args: { count: number }) => string) => (n === undefined ? undefined : n ? text({ count: n }) : m.bot_panel_none());
   return (
@@ -139,7 +134,6 @@ function Abilities({ detail, onOpen }: { detail: BotDetail; onOpen: (place: Pane
       <PlaceRow icon="clock" title={m.bot_panel_automations()} value={count(automations && listed(automations).filter(isOn).length, m.bot_panel_count_on)} onClick={() => onOpen({ at: "automations" })} />
       <PlaceRow icon="library" title={m.library_title()} value={count(library?.length, m.bot_panel_count)} onClick={() => onOpen({ at: "library" })} />
       <PlaceRow icon="file" title={m.connect_tab_skills()} value={count(skills?.filter((skill) => !detail.skills_off.includes(skill.name)).length, m.bot_panel_count)} onClick={() => onOpen({ at: "skills" })} />
-      <PlaceRow icon="plug" title={m.connect_tab_apps()} value={count(apps?.filter((app) => !detail.apps_off.includes(app.name)).length, m.bot_panel_count)} onClick={() => onOpen({ at: "apps" })} />
     </Group>
   );
 }

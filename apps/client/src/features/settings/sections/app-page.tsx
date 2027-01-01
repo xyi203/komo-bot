@@ -1,7 +1,7 @@
 import { configKeys, disconnectMcp, keys, reconnectMcp, setMcpServerEnabled, setToolPermission } from "@komo/api";
 import type { McpServersResponse, McpServerView, McpToolView, ToolPermission } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { Icon } from "@/components/icon";
 import { BlockError, SkeletonRows } from "@/components/page";
 import { Spinner } from "@/components/spinner";
@@ -46,8 +46,8 @@ export function AppState({ app }: { app: McpServerView }) {
   }
 }
 
-/** 一个应用的详情（设置 → 连接里点进来，docs/web.md §15）：图标、名字、说明、连接和断开，下面是它的工具要不要先问。bot 资料页里也用，`children` 是那边多出来的一组。 */
-export function AppPage({ name, children }: { name: string; children?: ReactNode }) {
+/** 一个应用的详情（设置 → 连接里点进来，docs/web.md §15）：图标、名字、说明、连接和断开，下面是它的工具要不要先问。 */
+export function AppPage({ name }: { name: string }) {
   const login = useMcpLogin();
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
@@ -106,7 +106,6 @@ export function AppPage({ name, children }: { name: string; children?: ReactNode
         <h3 className="mt-4 mb-0 text-page-title font-semibold max-[600px]:text-section">{appName(app.name)}</h3>
         {app.description && <p className="mt-1.5 mb-0 text-label leading-5 text-muted">{app.description}</p>}
       </div>
-      {children}
       <Group>
         <SettingsCard>
           <div className="flex flex-wrap items-center gap-2">

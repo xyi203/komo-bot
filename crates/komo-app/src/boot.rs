@@ -231,17 +231,30 @@ impl Booted {
     ///   4. 看客与未结算输入的小任务（`wait_submission` 内部会 `resume`，所以排在 3 之后）。
     pub async fn recover(&self, shutdown: &Shutdown) -> bool {
         let app = &self.app;
+        let started = std::time::Instant::now();
+        let elapsed = || started.elapsed().as_millis() as u64;
         // 把 `App` 交给钩子，然后才开始调度（编排走 harness，后台作业由 `JobRunner` 接）。
         wire(&self.slot, app, &self.detach_slot);
         let feed_started =
             crate::chat::feed::spawn(&self.core, &app.chats().state, &app.hub, shutdown).await;
+        let feed_ms = elapsed();
         crate::chat::chats::attention::spawn(app.chats(), shutdown);
         crate::chat::sessions::lifecycle::boot(app.chats()).await;
+        let reconciled_ms = elapsed();
         crate::chat::watch::reattach(app.chats()).await;
+        let reattached_ms = elapsed();
         self.core.resume();
         if let Err(error) = app.cards().recover().await {
             tracing::warn!(error = %error.0.message, "上次没发完的邮件没能收尾");
         }
+        // 从恢复开始算起，各步走到哪一刻；整个启动的分段在 `Gateway 就绪` 那一行。
+        tracing::info!(
+            feed_ms,
+            reconciled_ms,
+            reattached_ms,
+            cards_ms = elapsed(),
+            "引擎恢复完成"
+        );
         // 窗口探测放后台，不挡 `Gateway 就绪`。
         app.spawn_window_probes();
         feed_started

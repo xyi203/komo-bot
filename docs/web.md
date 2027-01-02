@@ -24,7 +24,7 @@ Komo 的主要入口，电脑和手机用同一个网页（`docs/clients.md`）�
 - **老地址**：`/goals/$id`（推送和 Telegram 里提问的链接）转到提问的那段对话，没有在问的转到负责它的 bot；`/chats/$id` 转到 `/sessions/$id`；`/goals`、`/activity`、`/automations` 回首页，`/activity/worker/$session` 转到任务的对话。
 - **对话**（`features/conversation/`）：两边都是气泡（`bubble.tsx`、`user-bubble.tsx`），隔了 15 分钟以上才在中间写一次时间（`time-gap.ts`）。只留说的话、任务卡片、要用户答的问题和出错原因：思考、调用、召回、压缩、唤醒抬头、后台命令和脚本跑完交回的输出都不画（`visible.ts`），在跑时写一行「正在处理」。执行步骤没删，从会话页「⋯」的「执行步骤」或 bot 设置最下面的「排查问题」进（地址带 `#steps`）。输入框平时一行，写长了变两行卡片（`composer/expanded.ts`）。
 - **默认 bot 的名字**：没起过名字（配置里是 `assistant` 或 `Komo`）时显示 Komo Bot（`packages/api/src/bot-name.ts`，服务端是 `AgentConfig::display_name`），系统提示和通知也用这个名字，`bot.toml` 不改；用户起过的照用。
-- **默认 bot 的标志**（`features/bots/bot-avatar.tsx`）：头像右下角压一枚墨色圆章，里面一颗反白的星，照 Grok Bot；改了名、换了脸也认得出。画在头像里，有它头像的地方都有；手机上编辑资料的头像那个角是换头像的铅笔，不画。「等你」的琥珀点平时也在右下角，默认 bot 的放右上角。
+- **默认 bot 的标志**（`features/bots/bot-avatar.tsx`）：头像右下角压一枚墨色圆章，里面一颗反白的星，照 Grok Bot；改了名、换了脸也认得出。画在头像里，有它头像的地方都有；手机上编辑资料的头像那个角是换头像的铅笔，不画；电脑端对话顶栏的胶囊里只有头像和名字，也不画（手机顶栏画）。「等你」的琥珀点平时也在右下角，默认 bot 的放右上角。
 - **改名**：撞了别的 bot 的名字（不分大小写，新建也是）回 409。进行中的对话下一轮收到新名字（`hooks/name_sync.rs`），SOUL 里写的旧名字不用改，提示里写明以新名字为准。界面上统一叫 Bot，不叫助手。
 - **bot 资料页**（`features/bots/bot-panel.tsx`）：点对话顶上的名字打开。电脑（>900）和手机（≤900）是两套布局，各照 Grok Bot 的那一端，只共用存取逻辑（`use-identity.ts`、`use-save-bot.ts`、`use-delete-bot.ts` 等）；改一端时另一端不能跟着变，要截图核对。两端都是改了就存，换头像要点「完成」才存。
   - **电脑**：对话右侧一栏（`panel-desktop.tsx`）。左上角齿轮，右上角关闭（焦点在这一栏里时 Esc 也是），头像和名字居中，名字和简介点一下就能改，下面两个标签：活动（简介、定时、权限平铺，定时一行一个开关，删除在行内「⋯」里，权限是下拉）和资料库。齿轮和侧栏 bot 菜单的「设置」打开设置页 `/bots/$id/settings`（`bot-settings-page.tsx`），占满对话那一块，右上角或 Esc 关闭。顶上是封面、头像（点了换）、名字，两个标签：

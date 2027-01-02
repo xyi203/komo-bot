@@ -11,6 +11,7 @@ import { errorText } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { BotAvatar } from "./bot-avatar";
+import { KomoMark } from "./bot-name";
 import { OwnApps } from "./bot-own-apps";
 import { Knowledge } from "./bot-knowledge";
 import { DeskGroup, deskLink, DeskRow, DeskSelect, DeskTabs, ModeGroup } from "./desktop-parts";
@@ -68,7 +69,10 @@ export function BotSettingsPage({ id }: { id: string }) {
                 </span>
               </button>
               <AvatarDialog bot={bot.data} open={picking} onOpenChange={setPicking} />
-              <h1 className="mt-1.5 mb-0 text-page-title font-medium break-words">{bot.data.name}</h1>
+              <h1 className="mt-1.5 mb-0 text-page-title font-medium break-words">
+                {bot.data.name}
+                {bot.data.default && <KomoMark className="ml-2 size-5 align-[-2px]" />}
+              </h1>
             </div>
             <DeskTabs
               label={m.bot_settings_open()}

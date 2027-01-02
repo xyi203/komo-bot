@@ -6,6 +6,7 @@ import { useRef, useState } from "react";
 import { Icon } from "@/components/icon";
 import { IconButton } from "@/components/ui/icon-button";
 import { BotAvatar } from "@/features/bots/bot-avatar";
+import { BotName } from "@/features/bots/bot-name";
 import { needsOwner, statusLabel } from "@/features/bots/model";
 import { NewBotDialog } from "@/features/bots/new-bot-dialog";
 import { openPalette } from "@/features/palette/store";
@@ -151,7 +152,7 @@ function PinnedBot({ bot, current, alone }: { bot: BotRow; current: boolean; alo
               <BotAvatar bot={bot} size="lg" className={alone ? "size-16" : "size-14"} />
               <StatusDot bot={bot} className="absolute right-0 bottom-0.5 size-3.5" />
             </span>
-            <span className="mt-2 max-w-full truncate text-body leading-5">{bot.name}</span>
+            <BotName bot={bot} className="mt-2 max-w-full text-body leading-5" />
           </Link>
         </HoverCard.Trigger>
       </BotMenu>
@@ -159,7 +160,7 @@ function PinnedBot({ bot, current, alone }: { bot: BotRow; current: boolean; alo
         <HoverCard.Content side="right" align="start" sideOffset={8} collisionPadding={8} className="pointer-events-none z-30 w-65 rounded-card bg-card px-3 py-2.5 shadow-[0_0_0_1px_var(--color-ring-strong),0_8px_24px_rgb(0_0_0/0.12)]">
           <span className="flex items-center gap-2">
             <BotAvatar bot={bot} size="sm" className="size-4.5" />
-            <span className="min-w-0 truncate text-label font-medium text-text">{bot.name}</span>
+            <BotName bot={bot} className="text-label font-medium text-text" />
           </span>
           <span className="mt-1 line-clamp-2 text-label leading-5 text-muted">{line}</span>
         </HoverCard.Content>
@@ -177,7 +178,7 @@ function BotLink({ bot, current }: { bot: BotRow; current: boolean }) {
           <StatusDot bot={bot} className="absolute -right-0.5 -bottom-0.5" />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-read leading-5 text-text">{bot.name}</span>
+          <BotName bot={bot} className="text-read leading-5 text-text" />
           <span className="block truncate text-small text-muted">{botLine(bot)}</span>
         </span>
       </Link>

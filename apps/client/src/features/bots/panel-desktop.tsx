@@ -11,6 +11,7 @@ import { errorText } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { BotAvatar } from "./bot-avatar";
+import { KomoMark } from "./bot-name";
 import { panelBody, PanelHeader, WithDetail } from "./bot-panel-page";
 import { AboutGroup, DeskAction, DeskGroup, deskLink, DeskRow, DeskTabs, ModeGroup } from "./desktop-parts";
 import { isOn, listed, useChangeAutomation, useNewAutomation, when } from "./panel-automations";
@@ -36,7 +37,10 @@ export function DesktopPanel({ bot, onClose }: { bot: BotRow; onClose: () => voi
             <>
               <div className="flex flex-col items-center">
                 <BotAvatar bot={bot} className="size-15" />
-                <Name detail={detail} />
+                <div className="mt-3 flex max-w-full items-center">
+                  <Name detail={detail} />
+                  {detail.default && <KomoMark className="-ml-1 size-4.5" />}
+                </div>
               </div>
               <DeskTabs
                 label={m.bot_panel_title({ name: bot.name })}
@@ -73,7 +77,7 @@ function Name({ detail }: { detail: BotDetail }) {
       onKeyDown={(event) => {
         if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur();
       }}
-      className="mt-3 h-9 field-sizing-content max-w-full min-w-16 cursor-text truncate rounded-control bg-transparent px-3 text-center text-dialog-title font-medium text-text outline-none transition-colors hover:bg-hover focus:bg-card focus:shadow-[0_0_0_1px_var(--color-ring-strong)]"
+      className="h-9 field-sizing-content max-w-full min-w-16 cursor-text truncate rounded-control bg-transparent px-3 text-center text-dialog-title font-medium text-text outline-none transition-colors hover:bg-hover focus:bg-card focus:shadow-[0_0_0_1px_var(--color-ring-strong)]"
     />
   );
 }

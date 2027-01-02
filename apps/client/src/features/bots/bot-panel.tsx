@@ -11,6 +11,7 @@ import { useNarrow } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { BotAvatar } from "./bot-avatar";
+import { BotName } from "./bot-name";
 import { SkillsPlace } from "./panel-abilities";
 import { AutomationPlace, AutomationsPlace, isOn, listed } from "./panel-automations";
 import { DesktopPanel } from "./panel-desktop";
@@ -111,7 +112,7 @@ function Profile({ bot, onOpen, onClose }: { bot: BotRow; onOpen: (place: PanelP
       <div className={panelBody}>
         <div className="flex flex-col items-center pt-1 text-center">
           <BotAvatar bot={bot} size="xl" />
-          <p className="mt-3 mb-0 max-w-full truncate text-dialog-title font-semibold">{bot.name}</p>
+          <BotName bot={bot} className="mt-3 max-w-full text-dialog-title font-semibold" />
           <Button onClick={() => onOpen({ at: "edit" })} className="mt-3 narrow:h-11">
             {m.bot_edit()}
           </Button>

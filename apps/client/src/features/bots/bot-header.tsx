@@ -4,6 +4,7 @@ import { workerToneLabel, workerToneText, type WorkerTone } from "@/features/ses
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { BotAvatar } from "./bot-avatar";
+import { BotName } from "./bot-name";
 import { needsOwner, statusLabel } from "./model";
 
 /** 名字、等你的点。窄屏上头像在上面，名字自己是一枚小胶囊，上沿被头像压住一点。 */
@@ -37,7 +38,7 @@ export function BotHeader({ bot, title, main, task, open, onOpen }: { bot?: BotR
       >
         <BotAvatar bot={bot} size="sm" className={cn("narrow:relative narrow:size-13", !waiting && shift)} />
         <span className={cn(pill, !waiting && shift, !waiting && "min-[901px]:pointer-fine:relative")}>
-        <span className="truncate text-read leading-5 font-semibold">{bot.name}</span>
+        <BotName bot={bot} className="text-read leading-5 font-semibold" />
         {waiting ? (
           <span role="img" aria-label={statusLabel(bot.status)} className="size-2 shrink-0 rounded-full bg-wait-dot" />
         ) : (

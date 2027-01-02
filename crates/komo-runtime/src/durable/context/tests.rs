@@ -330,6 +330,88 @@ async fn idle_contexts_expire_after_ten_minutes_while_busy_and_in_flight_ones_st
 }
 
 #[tokio::test]
+async fn historical_reads_within_same_head_do_not_clobber_latest_cache() {
+    let env = Env::new();
+    let engine = env.open().await;
+    let cache = cache_for(&engine);
+    let first = append(&engine, ROOT, user("first")).await;
+    let _second = append(&engine, ROOT, user("second")).await;
+    let _third = append(&engine, ROOT, user("third")).await;
+    let warm = cache.snapshot(engine.line(), ROOT).await.unwrap();
+
+    env.storage.entry_queries.lock().unwrap().clear();
+    let past = cache
+        .view(engine.line(), ROOT, Some(first.id))
+        .await
+        .unwrap();
+    assert_eq!(*past, derive_context(&[first], None));
+    assert!(
+        env.storage
+            .entry_queries
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, limit)| *limit == 1)
+    );
+
+    let after_past = cache.snapshot(engine.line(), ROOT).await.unwrap();
+    assert!(Arc::ptr_eq(&warm.entries, &after_past.entries));
+    assert!(Arc::ptr_eq(&warm.view, &after_past.view));
+    assert!(
+        env.storage
+            .entry_queries
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, limit)| *limit == 1)
+    );
+    engine.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn historical_reads_across_head_do_not_clobber_latest_cache() {
+    let env = Env::new();
+    let engine = env.open().await;
+    let cache = cache_for(&engine);
+    let mut all = Vec::new();
+    let old = append(&engine, ROOT, user("old")).await;
+    all.push(old.clone());
+    let kept = append(&engine, ROOT, user("kept")).await;
+    all.push(kept.clone());
+    let mut compact = user("summary");
+    compact.kind = "komo.compaction".into();
+    compact.head = Some(DraftHead::At(kept.id));
+    all.push(append(&engine, ROOT, compact).await);
+    let warm = cache.snapshot(engine.line(), ROOT).await.unwrap();
+
+    env.storage.entry_queries.lock().unwrap().clear();
+    let past = cache.view(engine.line(), ROOT, Some(old.id)).await.unwrap();
+    assert_eq!(*past, derive_context(&all, Some(old.id)));
+
+    // 边界：cutoff 早于第一条 entry，返回空视图且同样不破坏主缓存。
+    let empty = cache
+        .view(engine.line(), ROOT, Some(EntryId::new(0)))
+        .await
+        .unwrap();
+    assert!(empty.messages.is_empty());
+    assert!(empty.entries.is_empty());
+
+    env.storage.entry_queries.lock().unwrap().clear();
+    let after_past = cache.snapshot(engine.line(), ROOT).await.unwrap();
+    assert!(Arc::ptr_eq(&warm.entries, &after_past.entries));
+    assert!(Arc::ptr_eq(&warm.view, &after_past.view));
+    assert!(
+        env.storage
+            .entry_queries
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, limit)| *limit == 1)
+    );
+    engine.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn off_line_scan_failures_still_fail_the_line() {
     let env = Env::new();
     let engine = env.open().await;

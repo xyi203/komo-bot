@@ -1476,3 +1476,321 @@ async fn a_rejected_request_does_not_switch_models() {
     assert_eq!(models_used(&world), ["test-model"]);
     engine.close().await.unwrap();
 }
+
+/// 正常从 `prepare` 进 `request`（首轮、工具后的第二轮、重试后的下一轮）时，`live.generation`
+/// 已在 `prepare` / `retry` 提交里就绪，`request` 入口短路不触发多余的 `document.change` 提交。
+#[tokio::test(start_paused = true)]
+async fn request_entry_skips_redundant_live_commit_across_rounds_and_retries() {
+    use super::super::live::GenerationLive;
+
+    let world = World::new();
+    let read = Arc::new(TestTool::reader("read", &world.log));
+    world.tools(vec![read]);
+    let gate1 = Arc::new(Notify::new());
+    let gate2 = Arc::new(Notify::new());
+    let gate3 = Arc::new(Notify::new());
+    world.script.push(Step::Gate(
+        gate1.clone(),
+        Box::new(Step::Reply(call_reply(&[("c1", "read", json!({}))]))),
+    ));
+    world.script.push(Step::Gate(
+        gate2.clone(),
+        Box::new(Step::Error(rejected(503))),
+    ));
+    world.script.push(Step::Gate(
+        gate3.clone(),
+        Box::new(Step::Reply(text_reply("done"))),
+    ));
+    let engine = world.open().await;
+    let id = world.submit(&engine, "hi").await;
+
+    for (count, attempt, gate) in [(1, 1, &gate1), (2, 1, &gate2), (3, 2, &gate3)] {
+        world
+            .until(|| async { world.script.request_count() == count })
+            .await;
+        assert_eq!(
+            world.live().await.generation,
+            Some(GenerationLive {
+                attempt,
+                message: None,
+                retry: None,
+            }),
+            "request #{count} sees prepared generation state"
+        );
+        let log = world.storage.commit_log();
+        let last = log.last().expect("at least one commit before request");
+        assert!(
+            !last.progress && last.writes.contains(&"task"),
+            "request #{count} entered without a standalone document.change commit: {last:?}"
+        );
+        gate.notify_one();
+    }
+
+    let settled = world.harness.wait(&engine, id).await.unwrap();
+    assert!(matches!(input_state(&settled), InputState::Done { .. }));
+    let standalone_doc_commits: Vec<_> = world
+        .storage
+        .commit_log()
+        .into_iter()
+        .filter(|commit| !commit.progress && commit.writes == ["document.change"])
+        .collect();
+    assert!(
+        standalone_doc_commits.is_empty(),
+        "no redundant structural document.change commits expected: {standalone_doc_commits:?}"
+    );
+    engine.close().await.unwrap();
+}
+
+/// 带 partial 重启回到 `request` 时，`live.generation` 与期望值不符（`message` 非空），
+/// 仍会把 partial 转成 `StopReason::Aborted` entry 并写回清理后的 `generation`。
+#[tokio::test(start_paused = true)]
+async fn request_entry_still_converts_a_partial_after_restart() {
+    use super::super::live::GenerationLive;
+
+    let world = World::new();
+    let gate = Arc::new(Notify::new());
+    world.script.push(Step::Stream {
+        partials: vec![partial("interrupted reply")],
+        gap: Duration::from_millis(10),
+        end: Box::new(Step::Hang),
+    });
+    world.script.push(Step::Gate(
+        gate.clone(),
+        Box::new(Step::Reply(text_reply("whole reply"))),
+    ));
+    let engine = world.open().await;
+    let id = world.submit(&engine, "hi").await;
+    world
+        .until(|| async {
+            world
+                .live()
+                .await
+                .generation
+                .is_some_and(|g| g.message.is_some())
+        })
+        .await;
+
+    let engine = world.restart(engine).await;
+    world
+        .until(|| async { world.script.request_count() == 2 })
+        .await;
+    assert_eq!(
+        world.live().await.generation,
+        Some(GenerationLive {
+            attempt: 1,
+            message: None,
+            retry: None,
+        })
+    );
+    let assistants = world.entries_of("komo.assistant").await;
+    assert_eq!(assistants.len(), 1);
+    assert_eq!(assistant_stop(&assistants[0]), StopReason::Aborted);
+    assert_eq!(
+        text_of(&assistants[0].model.as_ref().unwrap()[0]),
+        "interrupted reply"
+    );
+    gate.notify_one();
+    let settled = world.harness.wait(&engine, id).await.unwrap();
+    assert!(matches!(input_state(&settled), InputState::Done { .. }));
+    engine.close().await.unwrap();
+}
+
+/// 当 `context_entries` 的 `edits` 与 `Plan::Decay` 在同一圈 `prepare` 同时生效时，
+/// `revised_from` 必须只算一次并指向两者中最早被改写的非 system 消息下标。
+#[tokio::test(start_paused = true)]
+async fn revised_from_tracks_earliest_change_when_context_entries_and_decay_both_apply() {
+    use std::sync::Mutex;
+
+    use async_trait::async_trait;
+    use komo_kernel::durable::compaction::DECAY_ENTRY_KIND;
+    use komo_kernel::durable::{ContextEdit, ConversationId};
+    use komo_kernel::projection::{DEFAULT_MODEL_RESULT_BYTES, DecayPolicy, ProjectionContext};
+
+    use super::super::compaction::{CompactionSettings, CompactionSetup};
+    use super::super::hooks::{AgentHooks, AgentSetup, ContextRequest, HarnessDeps, ToolSet};
+    use super::super::{Harness, SubmissionDraft};
+    use crate::durable::tx::EntryDraft;
+    use crate::durable::{Engine, EngineOptions, Registry};
+
+    struct EditingHooks {
+        inner: Arc<TestHooks>,
+        edit_user: bool,
+        armed: Mutex<bool>,
+    }
+
+    #[async_trait]
+    impl AgentHooks for EditingHooks {
+        async fn setup(
+            &self,
+            conversation: ConversationId,
+            context: &[Message],
+        ) -> Result<AgentSetup, HookError> {
+            self.inner.setup(conversation, context).await
+        }
+
+        async fn context_entries(
+            &self,
+            request: ContextRequest<'_>,
+        ) -> Result<Vec<EntryDraft>, HookError> {
+            let result_count = request
+                .entries
+                .iter()
+                .filter(|entry| entry.kind == "komo.tool-result")
+                .count();
+            if result_count != 2 {
+                return Ok(Vec::new());
+            }
+            let mut armed = self.armed.lock().unwrap();
+            if !*armed {
+                return Ok(Vec::new());
+            }
+            *armed = false;
+            drop(armed);
+            let edit = if self.edit_user {
+                let target = request
+                    .entries
+                    .iter()
+                    .find(|entry| entry.kind == "komo.user")
+                    .expect("user entry")
+                    .id;
+                ContextEdit::replace(target, vec![Message::user("rewritten user", request.now)])
+            } else {
+                let target = request
+                    .entries
+                    .iter()
+                    .rfind(|entry| entry.kind == "komo.tool-result")
+                    .expect("second tool result entry")
+                    .id;
+                ContextEdit::replace(
+                    target,
+                    vec![Message::tool_result("c2", "rg", "rewritten c2", request.now)],
+                )
+            };
+            let mut draft = EntryDraft::new("test.memory-edit");
+            draft.edits = vec![edit];
+            Ok(vec![draft])
+        }
+
+        async fn tools(&self, conversation: ConversationId) -> Result<ToolSet, HookError> {
+            self.inner.tools(conversation).await
+        }
+
+        async fn compaction(
+            &self,
+            conversation: ConversationId,
+        ) -> Result<CompactionSetup, HookError> {
+            self.inner.compaction(conversation).await
+        }
+    }
+
+    let long_output: String = (0..60)
+        .map(|n| format!("line {n:03} {}\n", "x".repeat(50)))
+        .collect();
+
+    // Case A: context_entries 改写下标 1（早于 decay 的下标 3）→ revised_from = Some(1)
+    // Case B: context_entries 改写下标 6（晚于 decay 的下标 3）→ revised_from = Some(3)
+    for (edit_user, expected) in [(true, Some(1)), (false, Some(3))] {
+
+        let world = World::new();
+        world.hooks.set_projection(ProjectionContext {
+            model_result_bytes: DEFAULT_MODEL_RESULT_BYTES,
+            decay: Some(DecayPolicy {
+                threshold_bytes: 500,
+                full_sends: 1,
+                head_bytes: 100,
+                tail_bytes: 100,
+            }),
+        });
+        let read = Arc::new(TestTool::reader("read", &world.log).with_text(&long_output));
+        let rg = Arc::new(TestTool::reader("rg", &world.log).with_text(&long_output));
+        world.tools(vec![read, rg]);
+        world.hooks.set_model(Some(ModelConfig {
+            context_window: Some(1400),
+            ..model_config()
+        }));
+        world.hooks.set_compaction(
+            false,
+            CompactionSettings {
+                keep_recent_tokens: 1,
+                memo_tokens: 50,
+                max_context_tokens: 10_000_000,
+                window_ratio: 1.0,
+            },
+        );
+        let mut c1 = call_reply(&[("c1", "read", json!({}))]);
+        c1.timestamp = world.clock.now_ms();
+        let mut c2 = call_reply(&[("c2", "rg", json!({}))]);
+        c2.timestamp = world.clock.now_ms();
+        let mut done = text_reply("done");
+        done.timestamp = world.clock.now_ms();
+        world.script.push(Step::Reply(c1));
+        world.script.push(Step::Reply(c2));
+        world.script.push(Step::Reply(done));
+
+        let hooks = Arc::new(EditingHooks {
+            inner: world.hooks.clone(),
+            edit_user,
+            armed: Mutex::new(true),
+        });
+        let harness = Harness::new(HarnessDeps::new(hooks, world.script.clone()));
+        let registry = Registry::new();
+        harness.install(&registry);
+        world.hooks.attach(world.storage.clone());
+        let engine = Engine::open(
+            world.storage.clone(),
+            registry,
+            world.clock.clone(),
+            EngineOptions {
+                close_storage: false,
+                hooks: harness.hooks(),
+                ..EngineOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        engine
+            .commit(|tx| {
+                Box::pin(async move {
+                    if tx.conversation(CONV).await?.is_none() {
+                        tx.create_root_conversation().await?;
+                    }
+                    Ok(())
+                })
+            })
+            .await
+            .unwrap();
+        engine.resume();
+
+        let id = harness
+            .submit(&engine, CONV, SubmissionDraft::input("go"))
+            .await
+            .unwrap();
+        let settled = harness.wait(&engine, id).await.unwrap();
+        assert!(matches!(input_state(&settled), InputState::Done { .. }));
+
+        assert_eq!(world.entries_of(DECAY_ENTRY_KIND).await.len(), 1);
+        assert_eq!(world.entries_of("test.memory-edit").await.len(), 1);
+        assert_eq!(
+            world.script.revised_froms(),
+            [None, None, expected],
+            "edit_user={edit_user}"
+        );
+        let third = &world.script.requests()[2];
+        let first_result = world
+            .entries_of("komo.tool-result")
+            .await
+            .into_iter()
+            .next()
+            .unwrap();
+        let decayed = first_result.data.as_ref().unwrap()["decayed"]
+            .as_str()
+            .unwrap();
+        assert_eq!(text_of(&third[3]), decayed, "decay edit applied");
+        if edit_user {
+            assert_eq!(text_of(&third[1]), "rewritten user");
+        } else {
+            assert_eq!(text_of(&third[6]), "rewritten c2");
+        }
+        engine.close().await.unwrap();
+    }
+}

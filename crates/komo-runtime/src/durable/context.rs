@@ -168,17 +168,18 @@ impl ContextCache {
                 range.bounds = bounds.clone();
             }
         }
-        let range = load_range(
+        let (entries, view) = load_range(
             line.storage().as_ref(),
             conversation,
             bounds,
+            None,
             &mut cached.range,
         )
         .await?;
         check_slot(&slot)?;
         Ok(ContextSnapshot {
-            entries: range.entries.clone(),
-            view: range.derived.view.clone(),
+            entries,
+            view,
             online: cached
                 .online
                 .as_ref()
@@ -219,15 +220,16 @@ impl ContextCache {
         let slot = self.slot(conversation);
         let mut cached = slot.cached.lock().await;
         let bounds = capture_bounds(line, conversation, at).await?;
-        let range = load_range(
+        let result = load_range(
             line.storage().as_ref(),
             conversation,
             bounds,
+            at,
             &mut cached.range,
         )
         .await?;
         check_slot(&slot)?;
-        Ok((range.entries.clone(), range.derived.view.clone()))
+        Ok(result)
     }
 }
 
@@ -277,36 +279,52 @@ async fn capture_bounds(
     .await
 }
 
-async fn load_range<'a>(
+async fn load_range(
     storage: &dyn Storage,
     conversation: ConversationId,
     bounds: Bounds,
-    cached: &'a mut Option<CachedRange>,
-) -> Result<&'a CachedRange, DurableError> {
+    at: Option<EntryId>,
+    cached: &mut Option<CachedRange>,
+) -> Result<(Arc<Vec<EntryRecord>>, Arc<ContextView>), DurableError> {
     if let Some(previous) = cached.as_mut()
         && previous.bounds.head_id() == bounds.head_id()
     {
         if previous.bounds.tail == bounds.tail {
-            return Ok(cached.as_ref().unwrap());
+            return Ok((previous.entries.clone(), previous.derived.view.clone()));
         }
         if bounds.tail < previous.bounds.tail {
-            Arc::make_mut(&mut previous.entries).retain(|entry| Some(entry.id) <= bounds.tail);
-            previous.derived = ContextRange::new(&previous.entries);
-        } else {
-            let min = previous.bounds.tail.map(after);
-            let added = scan(storage, conversation, min, bounds.tail).await?;
-            extend_range(previous, &added);
+            // 同 head 历史读取只返回裁剪后的临时视图，不截断主缓存。
+            let entries = Arc::new(match bounds.tail {
+                Some(tail) => previous
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.id <= tail)
+                    .cloned()
+                    .collect(),
+                None => Vec::new(),
+            });
+            let derived = ContextRange::new(&entries);
+            return Ok((entries, derived.view));
         }
+        let min = previous.bounds.tail.map(after);
+        let added = scan(storage, conversation, min, bounds.tail).await?;
+        extend_range(previous, &added);
         previous.bounds = bounds;
-    } else {
-        let entries = Arc::new(scan(storage, conversation, bounds.min(), bounds.tail).await?);
+        return Ok((previous.entries.clone(), previous.derived.view.clone()));
+    }
+
+    let entries = Arc::new(scan(storage, conversation, bounds.min(), bounds.tail).await?);
+    let derived = ContextRange::new(&entries);
+    let result = (entries.clone(), derived.view.clone());
+    // 跨 head 的历史读取不覆盖主缓存；仅在读取最新范围或主缓存为空时写入。
+    if cached.is_none() || at.is_none() {
         *cached = Some(CachedRange {
-            derived: ContextRange::new(&entries),
+            derived,
             entries,
             bounds,
         });
     }
-    Ok(cached.as_ref().unwrap())
+    Ok(result)
 }
 
 fn extend_range(previous: &mut CachedRange, added: &[EntryRecord]) {

@@ -11,15 +11,21 @@ impl GenerationTask {
         let conversation = rt.conversation();
         let attempt = request.attempt;
         // 重启回到这里：上一次中断留下的部分回复转成 aborted entry，再重发。
+        // 从 `prepare` 正常进来时 `live.generation` 已是期望值且没有遗留 partial，直接短路不写存储；
+        // 保留 `rt.commit` 以维持 `gated(&invocation)` 的任务状态与取消检查，并兼容旧 checkpoint。
         rt.commit(move |tx, _| {
             Box::pin(async move {
                 let mut live = live::load(tx, conversation).await?;
-                live::convert_partial(tx, conversation, &mut live).await?;
-                live.generation = Some(GenerationLive {
+                let expected = GenerationLive {
                     attempt,
                     message: None,
                     retry: None,
-                });
+                };
+                if live.generation.as_ref() == Some(&expected) {
+                    return Ok(None);
+                }
+                live::convert_partial(tx, conversation, &mut live).await?;
+                live.generation = Some(expected);
                 live::store(tx, conversation, &live).await?;
                 Ok(None)
             })

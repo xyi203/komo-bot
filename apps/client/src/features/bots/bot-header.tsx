@@ -1,6 +1,7 @@
 import type { BotRow } from "@komo/protocol";
 import { Icon } from "@/components/icon";
 import { workerToneLabel, workerToneText, type WorkerTone } from "@/features/sessions/worker";
+import { useNarrow } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { BotAvatar } from "./bot-avatar";
@@ -27,6 +28,7 @@ export interface TaskHeader {
  */
 export function BotHeader({ bot, title, main, task, open, onOpen }: { bot?: BotRow; title: string; main: boolean; task?: TaskHeader; open: boolean; onOpen: () => void }) {
   const waiting = !!bot && needsOwner(bot.status);
+  const narrow = useNarrow();
   if (main && bot) {
     return (
       <button
@@ -36,7 +38,7 @@ export function BotHeader({ bot, title, main, task, open, onOpen }: { bot?: BotR
         onClick={onOpen}
         className={cn("group flex h-10 max-w-full min-w-0 cursor-pointer items-center gap-2 rounded-full bg-float pr-3.5 pl-2 text-text shadow-ring-control hover:bg-hover-on-white narrow:h-auto narrow:flex-col narrow:gap-0 narrow:rounded-none narrow:bg-transparent narrow:p-0 narrow:shadow-none", !waiting && grow)}
       >
-        <BotAvatar bot={bot} size="sm" className={cn("narrow:relative narrow:size-13", !waiting && shift)} />
+        <BotAvatar bot={bot} size="sm" mark={narrow} className={cn("narrow:relative narrow:size-13", !waiting && shift)} />
         <span className={cn(pill, bot.default && "narrow:-mt-1.5", !waiting && shift, !waiting && "min-[901px]:pointer-fine:relative")}>
         <BotName bot={bot} className="text-read leading-5 font-semibold" />
         {waiting ? (

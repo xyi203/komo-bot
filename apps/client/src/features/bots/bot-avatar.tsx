@@ -10,7 +10,7 @@ const SIZE = { sm: "size-6", md: "size-9", lg: "size-14", xl: "size-22" } as con
 
 type Who = Pick<BotRow, "name" | "avatar"> & { id?: string; default?: boolean };
 
-/** bot 头像。默认 bot 的右下角压一枚星形圆章，改了名、换了脸也认得出；那个角另有按钮时用 `mark={false}` 去掉。 */
+/** bot 头像。默认 bot 的右下角压一枚星形圆章，改了名、换了脸也认得出；那个角另有按钮、或者不需要再认时用 `mark={false}` 去掉。 */
 export function BotAvatar({ bot, size = "md", mark = true, className }: { bot: Who; size?: keyof typeof SIZE; mark?: boolean; className?: string }) {
   const box = cn("shrink-0", SIZE[size], className);
   if (!bot.default || !mark) return <Face bot={bot} className={box} />;

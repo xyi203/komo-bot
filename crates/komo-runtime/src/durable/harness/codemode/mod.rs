@@ -41,8 +41,10 @@ use komo_tools::tools::codemode::NOT_IN_SCRIPTS;
 use komo_tools::tools::detach::{DetachedScript, Detacher};
 use komo_tools::tools::process::INTERJECT_POLL;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 mod background;
@@ -89,6 +91,36 @@ pub(super) fn uncertain(message: impl Into<String>) -> ToolError {
     }
 }
 
+/// 一次子调用的准入失败原因：区分工具错误（`fatal` 锁住 / 超出 `MAX_CALLS`）与宿主提交失败
+/// （外层按取消 / 故障语义调 `host_error`）。
+#[derive(Debug)]
+pub(super) enum AdmitFailure {
+    Tool(ToolError),
+    Host(DurableError),
+}
+
+/// 等待准入的一条子调用请求，按脚本发出顺序排在 [`AdmitQueue::pending`] 里。
+pub(super) struct PendingAdmit {
+    pub(super) name: String,
+    pub(super) args: Value,
+    pub(super) reply: oneshot::Sender<Result<(String, TaskId), AdmitFailure>>,
+}
+
+/// 有序准入队列：保证 `komo.nested` 的 `c<n>` 严格连续、同批原子落盘。
+pub(super) struct AdmitQueue {
+    pub(super) next_index: usize,
+    pub(super) pending: BTreeMap<usize, PendingAdmit>,
+}
+
+impl Default for AdmitQueue {
+    fn default() -> Self {
+        Self {
+            next_index: 1,
+            pending: BTreeMap::new(),
+        }
+    }
+}
+
 /// 一次执行里的全部东西。自己拥有，不借外层任务的：脚本到点让出后（`docs/codemode.md` §5）
 /// 外层任务已经结算，脚本还在用它建子调用。
 pub(super) struct Script {
@@ -102,9 +134,11 @@ pub(super) struct Script {
     /// 脚本里没写 `timeout_secs` 的 shell 命令的时限：略大于脚本自己的上限（超时统一由 `timeout_s`
     /// 管，不再各有一个默认值）。
     bash_timeout_secs: u64,
-    /// 已经过了准入（建好任务）的最大序号。`tools` 的调用并发跑，但准入一个接一个按序号来：
-    /// `komo.nested` 的 `c<n>` 必须连续（读清单时缺一个就到头）。
-    admitted: tokio::sync::watch::Sender<usize>,
+    /// 有序微批准入队列：同拍到达的连续调用在 `on_call` 同步入队，由单个 leader 一次性原子落盘
+    /// （`komo.nested` 的 `c<n>` 仍严格连续，缺一个就到头）。
+    admit_queue: Mutex<AdmitQueue>,
+    /// 保证同一时刻只有一个 leader 做批准入提交；future 被 drop 时自动释放，绝不死锁。
+    admit_lock: tokio::sync::Mutex<()>,
     /// 嵌套 bash 的转后台时刻（Unix 毫秒）：脚本到点前 [`DETACH_MARGIN`]。脚本能整段让出时没有。
     detach_at: Option<u64>,
     /// 脚本该收场了：外层在让出前被取消，或让出后被 `task.stop`。
@@ -152,7 +186,8 @@ pub(super) async fn execute(
         state: Mutex::new(State::default()),
         // 脚本里没写 `timeout_secs` 的 shell 命令：略大于脚本自己的硬上限。
         bash_timeout_secs: hard.as_secs() + BASH_SLACK_SECS,
-        admitted: tokio::sync::watch::Sender::new(0),
+        admit_queue: Mutex::new(AdmitQueue::default()),
+        admit_lock: tokio::sync::Mutex::new(()),
         // 整段能让出时，嵌套 bash 不再自己转后台：脚本要拿到它真正的结果。
         detach_at: match &detacher {
             Some(_) => None,
@@ -182,10 +217,10 @@ pub(super) async fn execute(
         tokio::spawn(async move {
             let stop = script.stop.clone();
             let run = worker.run_streamed(&code, &names, &catalog, hard, streamed, |name, args| {
-                // 序号按 worker 发来的顺序定，不等 future 被轮询。
-                let index = script.reserve();
+                // 序号按 worker 发来的顺序定并同步入队，不等 future 被轮询。
+                let (index, name, args, rx) = script.enqueue(name, args);
                 let script = script.clone();
-                async move { script.nested_call(index, name, args).await }
+                async move { script.nested_call(index, name, args, rx).await }
             });
             tokio::select! {
                 outcome = run => Some(outcome),
@@ -225,8 +260,7 @@ pub(super) async fn execute(
     }
 
     // 不论脚本怎么结束（超时、被杀、崩了），名下还活着的嵌套任务都先收掉，等它们落下结果。
-    abort_nested(&script.host, script.outer_id).await;
-    let docs = match load_docs(&script.host, script.outer_id).await {
+    let docs = match abort_and_load_docs(&script.host, script.outer_id).await {
         Ok(docs) => docs,
         Err(error) => return Err(host_error(&script.stop, error).await),
     };

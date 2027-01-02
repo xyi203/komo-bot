@@ -59,7 +59,9 @@ pub(super) async fn yield_script(
         let (script, names, skip) = (script.clone(), names.to_vec(), shown.len());
         async move {
             let joined = handle.await;
-            abort_nested(&script.host, script.outer_id).await;
+            let docs = abort_and_load_docs(&script.host, script.outer_id)
+                .await
+                .unwrap_or_default();
             let outcome = match joined {
                 Ok(Some(outcome)) => outcome,
                 Ok(None) => ScriptOutcome {
@@ -71,7 +73,7 @@ pub(super) async fn yield_script(
                     ..ScriptOutcome::default()
                 },
             };
-            after_yield(&script, &outcome, &names, skip).await
+            after_yield(&script, &outcome, &docs, &names, skip).await
         }
         .boxed()
     };
@@ -96,8 +98,7 @@ pub(super) async fn yield_script(
         Err(message) => {
             tracing::warn!(%message, "脚本转不了后台，按到点收场");
             script.stop.cancel();
-            abort_nested(&script.host, script.outer_id).await;
-            if let Ok(docs) = load_docs(&script.host, script.outer_id).await {
+            if let Ok(docs) = abort_and_load_docs(&script.host, script.outer_id).await {
                 script.record_unfinished(&docs);
             }
             retire_nested(&script.host, script.outer_id).await;
@@ -148,14 +149,12 @@ pub(super) fn yielded_text(shown: &[String], reason: YieldReason, short: &str) -
 pub(super) async fn after_yield(
     script: &Script,
     outcome: &ScriptOutcome,
+    docs: &[NestedDoc],
     names: &[String],
     skip: usize,
 ) -> String {
-    let docs = load_docs(&script.host, script.outer_id)
-        .await
-        .unwrap_or_default();
     retire_nested(&script.host, script.outer_id).await;
-    script.record_unfinished(&docs);
+    script.record_unfinished(docs);
     let unstored = commit_store(script, outcome).await;
     let (calls, images) = script.sorted();
     let mut text = if outcome.timed_out {

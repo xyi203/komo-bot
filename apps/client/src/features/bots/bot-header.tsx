@@ -7,7 +7,7 @@ import { BotAvatar } from "./bot-avatar";
 import { BotName } from "./bot-name";
 import { needsOwner, statusLabel } from "./model";
 
-/** 名字、等你的点。窄屏上头像在上面，名字自己是一枚小胶囊，上沿被头像压住一点。 */
+/** 名字、等你的点。窄屏上头像在上面，名字自己是一枚小胶囊，上沿被头像压住一点（默认 bot 少压 4px，圆章才不碰到字）。 */
 const pill = "flex max-w-full min-w-0 items-center gap-2 narrow:-mt-2.5 narrow:h-8 narrow:rounded-full narrow:bg-float narrow:px-3.5 narrow:shadow-ring-control";
 
 /** 宽屏上平时不画箭头，指着或用键盘选中时胶囊以中心为准往两边各长 10。长的只是底（`::before`），头像和名字左移同样多，箭头叠在右边空出的地方；都不参与排版，名字才不会被挤成省略号。触屏没有指着，一直画。 */
@@ -37,7 +37,7 @@ export function BotHeader({ bot, title, main, task, open, onOpen }: { bot?: BotR
         className={cn("group flex h-10 max-w-full min-w-0 cursor-pointer items-center gap-2 rounded-full bg-float pr-3.5 pl-2 text-text shadow-ring-control hover:bg-hover-on-white narrow:h-auto narrow:flex-col narrow:gap-0 narrow:rounded-none narrow:bg-transparent narrow:p-0 narrow:shadow-none", !waiting && grow)}
       >
         <BotAvatar bot={bot} size="sm" className={cn("narrow:relative narrow:size-13", !waiting && shift)} />
-        <span className={cn(pill, !waiting && shift, !waiting && "min-[901px]:pointer-fine:relative")}>
+        <span className={cn(pill, bot.default && "narrow:-mt-1.5", !waiting && shift, !waiting && "min-[901px]:pointer-fine:relative")}>
         <BotName bot={bot} className="text-read leading-5 font-semibold" />
         {waiting ? (
           <span role="img" aria-label={statusLabel(bot.status)} className="size-2 shrink-0 rounded-full bg-wait-dot" />

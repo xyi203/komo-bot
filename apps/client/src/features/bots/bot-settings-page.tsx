@@ -11,7 +11,6 @@ import { errorText } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { BotAvatar } from "./bot-avatar";
-import { KomoMark } from "./bot-name";
 import { OwnApps } from "./bot-own-apps";
 import { Knowledge } from "./bot-knowledge";
 import { DeskGroup, deskLink, DeskRow, DeskSelect, DeskTabs, ModeGroup } from "./desktop-parts";
@@ -64,15 +63,12 @@ export function BotSettingsPage({ id }: { id: string }) {
             <div className="px-3.5">
               <button type="button" onClick={() => setPicking(true)} aria-label={m.bot_avatar_change()} title={m.bot_avatar_change()} className="group relative -mt-9 -ml-1 grid size-18 cursor-pointer place-items-center rounded-full bg-surface">
                 <BotAvatar bot={bot.data} className="size-13" />
-                <span aria-hidden="true" className="absolute right-0 bottom-0 grid size-6 place-items-center rounded-full bg-card text-text opacity-0 shadow-ring transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 pointer-coarse:opacity-100">
+                <span aria-hidden="true" className="absolute right-0.5 bottom-0.5 grid size-6 place-items-center rounded-full bg-card text-text opacity-0 shadow-ring transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 pointer-coarse:opacity-100">
                   <Icon name="edit" className="size-3" />
                 </span>
               </button>
               <AvatarDialog bot={bot.data} open={picking} onOpenChange={setPicking} />
-              <h1 className="mt-1.5 mb-0 text-page-title font-medium break-words">
-                {bot.data.name}
-                {bot.data.default && <KomoMark className="ml-2 size-5 align-[-2px]" />}
-              </h1>
+              <h1 className="mt-1.5 mb-0 text-page-title font-medium break-words">{bot.data.name}</h1>
             </div>
             <DeskTabs
               label={m.bot_settings_open()}

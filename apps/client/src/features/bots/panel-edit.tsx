@@ -51,7 +51,7 @@ function EditFields({ detail, onAvatar }: { detail: BotDetail; onAvatar: () => v
   return (
     <>
       <button type="button" onClick={onAvatar} aria-label={m.bot_avatar_change()} title={m.bot_avatar_change()} className="relative mx-auto block cursor-pointer rounded-full">
-        <BotAvatar bot={detail} size="xl" />
+        <BotAvatar bot={detail} size="xl" mark={false} />
         <span aria-hidden="true" className="absolute right-0 bottom-0 grid size-7 place-items-center rounded-full bg-card text-text shadow-ring">
           <Icon name="edit" className="size-3.5" />
         </span>

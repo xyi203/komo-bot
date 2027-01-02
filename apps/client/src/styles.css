@@ -268,6 +268,11 @@
   box-shadow: inset 0 0 0 1px var(--color-bubble-edge, transparent);
 }
 
+/* 头像右下角给默认 bot 的圆章（`bot-avatar.tsx`，直径 max(30cqw, 10px)）让出来的一圈：挖空，不画描边，底色是什么都对 */
+@utility komo-mark-cut {
+  mask-image: radial-gradient(circle at 86% 86%, transparent calc(max(30cqw, 10px) * 0.64), #000 calc(max(30cqw, 10px) * 0.64 + 0.5px));
+}
+
 /* bot 的气泡底。里面 `bg-raised` 的东西（代码块、字母格）换成更深一档，不然和气泡分不出来 */
 @utility bot-bubble {
   background-color: var(--color-bot-bubble);

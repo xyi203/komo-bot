@@ -150,7 +150,7 @@ function PinnedBot({ bot, current, alone }: { bot: BotRow; current: boolean; alo
           >
             <span className="relative">
               <BotAvatar bot={bot} size="lg" className={alone ? "size-16" : "size-14"} />
-              <StatusDot bot={bot} className="absolute right-0 bottom-0.5 size-3.5" />
+              <StatusDot bot={bot} className={cn("absolute right-0 size-3.5", bot.default ? "top-0.5" : "bottom-0.5")} />
             </span>
             <BotName bot={bot} className="mt-2 max-w-full text-body leading-5" />
           </Link>
@@ -175,7 +175,7 @@ function BotLink({ bot, current }: { bot: BotRow; current: boolean }) {
       <Link {...botRowLink(bot.id)} aria-current={current ? "page" : undefined} className={cn(row, current && on)}>
         <span className="relative shrink-0">
           <BotAvatar bot={bot} />
-          <StatusDot bot={bot} className="absolute -right-0.5 -bottom-0.5" />
+          <StatusDot bot={bot} className={cn("absolute -right-0.5", bot.default ? "-top-0.5" : "-bottom-0.5")} />
         </span>
         <span className="min-w-0 flex-1">
           <BotName bot={bot} className="text-read leading-5 text-text" />
@@ -194,7 +194,7 @@ function RailBot({ bot, current }: { bot: BotRow; current: boolean }) {
     <BotMenu bot={bot}>
       <Link {...botRowLink(bot.id)} aria-label={label} title={label} aria-current={current ? "page" : undefined} className={cn(railItem, current && on)}>
         <BotAvatar bot={bot} />
-        <StatusDot bot={bot} className="absolute right-1 bottom-1" />
+        <StatusDot bot={bot} className={cn("absolute right-1", bot.default ? "top-1" : "bottom-1")} />
       </Link>
     </BotMenu>
   );
@@ -211,7 +211,7 @@ function SettingsButton() {
   );
 }
 
-/** 头像角上的点：只在等你时画，亮琥珀；在跑和空闲都不画。 */
+/** 头像角上的点：只在等你时画，亮琥珀，在右下角（默认 bot 那里有圆章，改在右上角）；在跑和空闲都不画。 */
 export function StatusDot({ bot, className }: { bot: BotRow; className?: string }) {
   if (!needsOwner(bot.status)) return null;
   return (

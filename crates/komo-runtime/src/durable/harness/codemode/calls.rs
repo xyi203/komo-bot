@@ -32,25 +32,54 @@ impl Script {
         state.cursor
     }
 
-    /// 脚本里的第 `index` 次工具调用（`docs/codemode.md` §5）。错误就是交给脚本的 `ToolError` 正文；
-    /// 结果不明或宿主自己出错时锁住 fatal，之后的调用一律不再执行，脚本接住异常也解不开。
-    pub(super) async fn nested_call(
+    /// 给下一次调用分序号并同步放入准入队列。在 worker 发来调用的那一刻做，不等 future 被轮询。
+    pub(super) fn enqueue(
         &self,
-        index: usize,
         name: String,
         mut args: Value,
-    ) -> Result<Value, String> {
+    ) -> (
+        usize,
+        String,
+        Value,
+        oneshot::Receiver<Result<(String, TaskId), AdmitFailure>>,
+    ) {
         if name == "bash"
             && let Some(map) = args.as_object_mut()
         {
             map.entry("timeout_secs")
                 .or_insert_with(|| json!(self.bash_timeout_secs));
         }
+        let index = self.reserve();
+        let (tx, rx) = oneshot::channel();
+        self.admit_queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pending
+            .insert(
+                index,
+                PendingAdmit {
+                    name: name.clone(),
+                    args: args.clone(),
+                    reply: tx,
+                },
+            );
+        (index, name, args, rx)
+    }
+
+    /// 脚本里的第 `index` 次工具调用（`docs/codemode.md` §5）。错误就是交给脚本的 `ToolError` 正文；
+    /// 结果不明或宿主自己出错时锁住 fatal，之后的调用一律不再执行，脚本接住异常也解不开。
+    pub(super) async fn nested_call(
+        &self,
+        index: usize,
+        name: String,
+        args: Value,
+        rx: oneshot::Receiver<Result<(String, TaskId), AdmitFailure>>,
+    ) -> Result<Value, String> {
         let started = Instant::now();
         let preview = truncate(&args.to_string(), ARGS_PREVIEW);
         let arguments = bounded_args(&args);
         let shown = (preview, arguments);
-        let result = self.admit_and_wait_at(index, &name, args).await;
+        let result = self.admit_and_wait_at(rx).await;
         let result = match result {
             Ok(result) => {
                 let images = result.images.iter().cloned().map(|image| (index, image));
@@ -174,45 +203,132 @@ impl Script {
         }
     }
 
-    /// 第 `index` 个调用：建一个嵌套任务再等它。准入按序号一个接一个，等结果可以并发。
+    /// 等待准入（由单个 leader 按序号批量原子提交），拿到任务 ID 后并发等待结果。
     pub(super) async fn admit_and_wait_at(
         &self,
-        index: usize,
-        name: &str,
-        args: Value,
+        rx: oneshot::Receiver<Result<(String, TaskId), AdmitFailure>>,
     ) -> Result<NestedResult, ToolError> {
-        let mut turn = self.admitted.subscribe();
-        // Sender 活得比这里久，`wait_for` 不会因为通道关闭而失败。
-        let _ = turn.wait_for(|admitted| *admitted + 1 >= index).await;
-        let admitted = self.admit_at(index, name, args).await;
-        // 不论成败都轮到下一个；失败的已经锁了 fatal（或只是这一次被拒），后面的自己会看到。
-        self.admitted
-            .send_modify(|admitted| *admitted = (*admitted).max(index));
-        let (key, id) = admitted?;
+        let (key, id) = self.wait_admitted(rx).await?;
         self.wait_nested(&key, id).await
     }
 
-    /// 准入第 `index` 个调用：建任务与它的 document 成员。返回它的 key 与任务。
-    pub(super) async fn admit_at(
+    /// 等自己的准入回执；若抢到 `admit_lock` 且还没被前任 leader 提交，就做一次有序微批提交。
+    async fn wait_admitted(
         &self,
-        index: usize,
-        name: &str,
-        args: Value,
+        mut rx: oneshot::Receiver<Result<(String, TaskId), AdmitFailure>>,
     ) -> Result<(String, TaskId), ToolError> {
-        {
-            let state = self.state();
-            if let Some(error) = &state.fatal {
-                return Err(error.clone());
+        let outcome = loop {
+            tokio::select! {
+                biased;
+                res = &mut rx => {
+                    break match res {
+                        Ok(outcome) => outcome,
+                        Err(_) => Err(AdmitFailure::Host(DurableError::Closed)),
+                    };
+                }
+                _guard = self.admit_lock.lock() => {
+                    match rx.try_recv() {
+                        Ok(outcome) => break outcome,
+                        Err(oneshot::error::TryRecvError::Closed) => {
+                            break Err(AdmitFailure::Host(DurableError::Closed));
+                        }
+                        Err(oneshot::error::TryRecvError::Empty) => {}
+                    }
+                    self.flush_admit_batch().await;
+                    drop(_guard);
+                    match rx.try_recv() {
+                        Ok(outcome) => break outcome,
+                        Err(oneshot::error::TryRecvError::Closed) => {
+                            break Err(AdmitFailure::Host(DurableError::Closed));
+                        }
+                        Err(oneshot::error::TryRecvError::Empty) => {
+                            tokio::task::yield_now().await;
+                        }
+                    }
+                }
             }
-            if index > MAX_CALLS {
-                return Err(uncertain(format!("codemode 子调用超过 {MAX_CALLS} 次")));
+        };
+        match outcome {
+            Ok(pair) => Ok(pair),
+            Err(AdmitFailure::Tool(error)) => Err(error),
+            Err(AdmitFailure::Host(error)) => Err(host_error(&self.stop, error).await),
+        }
+    }
+
+    /// 在 `admit_lock` 保护下按 `next_index` 取出所有连续待准入项，原子批量提交。
+    async fn flush_admit_batch(&self) {
+        let (batch, end_next) = {
+            let mut queue = self.admit_queue.lock().unwrap_or_else(|e| e.into_inner());
+            let mut batch = Vec::new();
+            let mut idx = queue.next_index;
+            while let Some(item) = queue.pending.remove(&idx) {
+                batch.push((idx, item));
+                idx += 1;
+            }
+            (batch, idx)
+        };
+        if batch.is_empty() {
+            return;
+        }
+        if let Some(fatal) = self.state().fatal.clone() {
+            for (_, item) in batch {
+                let _ = item.reply.send(Err(AdmitFailure::Tool(fatal.clone())));
+            }
+            self.admit_queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .next_index = end_next;
+            return;
+        }
+        let mut keys = Vec::new();
+        let mut requests = Vec::new();
+        let mut valid_replies = Vec::new();
+        let mut overflow_replies = Vec::new();
+        for (index, item) in batch {
+            if index <= MAX_CALLS {
+                let key = nested_key(index);
+                keys.push(key.clone());
+                requests.push((key, item.name, item.args));
+                valid_replies.push(item.reply);
+            } else {
+                overflow_replies.push(item.reply);
             }
         }
-        let key = nested_key(index);
-        match self.admit(&key, name, args).await {
-            Ok(id) => Ok((key, id)),
-            Err(error) => Err(host_error(&self.stop, error).await),
+        if !requests.is_empty() {
+            match self.admit_batch(requests).await {
+                Ok(ids) => {
+                    for (reply, (key, id)) in valid_replies
+                        .into_iter()
+                        .zip(keys.into_iter().zip(ids.into_iter()))
+                    {
+                        let _ = reply.send(Ok((key, id)));
+                    }
+                    for reply in overflow_replies {
+                        let _ = reply.send(Err(AdmitFailure::Tool(uncertain(format!(
+                            "codemode 子调用超过 {MAX_CALLS} 次"
+                        )))));
+                    }
+                }
+                Err(error) => {
+                    for reply in valid_replies {
+                        let _ = reply.send(Err(AdmitFailure::Host(error.clone())));
+                    }
+                    for reply in overflow_replies {
+                        let _ = reply.send(Err(AdmitFailure::Host(error.clone())));
+                    }
+                }
+            }
+        } else {
+            for reply in overflow_replies {
+                let _ = reply.send(Err(AdmitFailure::Tool(uncertain(format!(
+                    "codemode 子调用超过 {MAX_CALLS} 次"
+                )))));
+            }
         }
+        self.admit_queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .next_index = end_next;
     }
 
     /// 等嵌套任务终结，读它交付的结果。
@@ -245,19 +361,15 @@ impl Script {
         }))
     }
 
-    /// 同一次提交里建嵌套任务与它的 document 成员。嵌套任务是 conversation 名下的后台任务，
+    /// 同一次提交里批量建嵌套任务与它们的 document 成员。嵌套任务是 conversation 名下的后台任务，
     /// 不是外层的子任务：外层让出、结算之后脚本还要建（结算了的任务不能再拥有新任务），外层也不该
     /// 因为名下还有活的调用而结算不了。收它们靠 document 里的任务 ID（[`abort_nested`]）。
-    pub(super) async fn admit(
+    async fn admit_batch(
         &self,
-        key: &str,
-        name: &str,
-        args: Value,
-    ) -> Result<TaskId, DurableError> {
+        items: Vec<(String, String, Value)>,
+    ) -> Result<Vec<TaskId>, DurableError> {
         let kind = self.kind.clone();
-        let key = key.to_owned();
-        let call_id = format!("{}/{key}", self.outer_call);
-        let name = name.to_owned();
+        let outer_call = self.outer_call.clone();
         let detach_at = self.detach_at;
         let conversation = self.host.conversation();
         let parent = self.outer_id;
@@ -265,49 +377,53 @@ impl Script {
             .commit(move |tx| {
                 Box::pin(async move {
                     let mut live = progress::load(tx, conversation).await?;
-                    let input = json!({
-                        "kind": "nested",
-                        "parent": parent,
-                        "key": key,
-                        "callId": call_id,
-                        "name": name,
-                        "arguments": args,
-                        "detachAt": detach_at,
-                    });
-                    let id = tx
-                        .create_task(
-                            &kind,
-                            input,
-                            Ownership::Conversation,
-                            TaskOptions {
-                                conversation: Some(conversation),
-                                background: true,
-                                ..TaskOptions::default()
-                            },
-                        )
-                        .await?;
-                    let mut slot = ToolSlot::pending(call_id, name.clone());
-                    slot.task_id = Some(id);
-                    live.nested_tools
-                        .get_or_insert_with(Vec::new)
-                        .push(NestedToolSlot {
+                    let slots = live.nested_tools.get_or_insert_with(Vec::new);
+                    let mut ids = Vec::with_capacity(items.len());
+                    for (key, name, args) in items {
+                        let call_id = format!("{outer_call}/{key}");
+                        let input = json!({
+                            "kind": "nested",
+                            "parent": parent,
+                            "key": key,
+                            "callId": call_id,
+                            "name": name,
+                            "arguments": args,
+                            "detachAt": detach_at,
+                        });
+                        let id = tx
+                            .create_task(
+                                &kind,
+                                input,
+                                Ownership::Conversation,
+                                TaskOptions {
+                                    conversation: Some(conversation),
+                                    background: true,
+                                    ..TaskOptions::default()
+                                },
+                            )
+                            .await?;
+                        let mut slot = ToolSlot::pending(call_id, name.clone());
+                        slot.task_id = Some(id);
+                        slots.push(NestedToolSlot {
                             parent_task_id: parent,
                             slot,
                         });
+                        let doc = NestedDoc {
+                            task_id: id,
+                            name,
+                            arguments: args,
+                            result: None,
+                        };
+                        tx.put_document(
+                            nested_address(parent, &key),
+                            NESTED_VERSION,
+                            serde_json::to_value(&doc).expect("NestedDoc 可序列化"),
+                        )
+                        .await?;
+                        ids.push(id);
+                    }
                     progress::store(tx, conversation, &live).await?;
-                    let doc = NestedDoc {
-                        task_id: id,
-                        name,
-                        arguments: args,
-                        result: None,
-                    };
-                    tx.put_document(
-                        nested_address(parent, &key),
-                        NESTED_VERSION,
-                        serde_json::to_value(&doc).expect("NestedDoc 可序列化"),
-                    )
-                    .await?;
-                    Ok(id)
+                    Ok(ids)
                 })
             })
             .await
@@ -343,27 +459,22 @@ impl Script {
 }
 
 /// 外层 `outer` 名下所有嵌套调用的 document，按序号（`c1`、`c2`……连续，缺一个就到头）。
+/// 线外点查，不再占用全局写锁循环扫 256 次。
 pub(crate) async fn load_docs(
     host: &DetachedRuntime,
     outer: TaskId,
 ) -> Result<Vec<NestedDoc>, DurableError> {
-    host.commit(move |tx| {
-        Box::pin(async move {
-            let mut docs = Vec::new();
-            for index in 1..=MAX_CALLS {
-                let address = nested_address(outer, &nested_key(index));
-                let Some((_, value)) = tx.document(&address).await? else {
-                    break;
-                };
-                let doc: NestedDoc = serde_json::from_value(value).map_err(|e| {
-                    DurableError::rejected(format!("komo.nested is malformed: {e}"))
-                })?;
-                docs.push(doc);
-            }
-            Ok(docs)
-        })
-    })
-    .await
+    let mut docs = Vec::new();
+    for index in 1..=MAX_CALLS {
+        let address = nested_address(outer, &nested_key(index));
+        let Some(record) = host.find_document(&address).await? else {
+            break;
+        };
+        let doc: NestedDoc = serde_json::from_value(record.value)
+            .map_err(|e| DurableError::rejected(format!("komo.nested is malformed: {e}")))?;
+        docs.push(doc);
+    }
+    Ok(docs)
 }
 
 /// 脚本收场：退役它的子调用 document，清掉进度里挂在外层下面的子调用槽。外层结算时引擎不会替它
@@ -397,16 +508,10 @@ pub(super) async fn read_doc(
     outer: TaskId,
     key: &str,
 ) -> Result<Option<NestedDoc>, DurableError> {
-    let key = key.to_owned();
-    host.commit(move |tx| {
-        Box::pin(async move {
-            match tx.document(&nested_address(outer, &key)).await? {
-                Some((_, value)) => Ok(Some(serde_json::from_value::<NestedDoc>(value).map_err(
-                    |e| DurableError::rejected(format!("komo.nested is malformed: {e}")),
-                )?)),
-                None => Ok(None),
-            }
-        })
-    })
-    .await
+    match host.find_document(&nested_address(outer, key)).await? {
+        Some(record) => Ok(Some(serde_json::from_value::<NestedDoc>(record.value).map_err(
+            |e| DurableError::rejected(format!("komo.nested is malformed: {e}")),
+        )?)),
+        None => Ok(None),
+    }
 }

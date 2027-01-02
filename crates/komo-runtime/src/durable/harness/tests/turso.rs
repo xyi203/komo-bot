@@ -316,3 +316,101 @@ async fn aborting_a_running_call_settles_the_input_and_the_next_one_runs() {
     assert!(matches!(input_state(&settled), InputState::Done { .. }));
     engine.close().await.unwrap();
 }
+
+/// 在真实 Turso 文件库上跑 `Promise.all` 并发 10 个 `read`：验证批量准入只发 1 次结构性 commit、
+/// 10 个嵌套任务全部正确终结、`komo.nested` 与槽位全部退役清理。
+#[tokio::test]
+async fn codemode_promise_all_runs_with_batched_admission_on_turso() {
+    use super::super::nested::{NESTED_DOC, nested_address, nested_key};
+    use komo_kernel::durable::StorageWrite;
+    use komo_kernel::traits::Tool;
+    use komo_tools::codemode::Worker;
+    use komo_tools::tools::codemode::CodemodeTool;
+
+    let dir = tempfile::tempdir().unwrap();
+    let world = World::turso(dir.path());
+    world
+        .harness
+        .deps()
+        .set_codemode(Some(Worker::in_process()));
+    let read = Arc::new(TestTool::reader("read", &world.log).with_text("ok"));
+    let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(CodemodeTool::new()), read.clone()];
+    world.hooks.set_tools(tools);
+    world.script.calls(&[(
+        "m1",
+        "codemode",
+        json!({
+            "description": "Turso 并发批量准入测试",
+            "code": "const paths = Array.from({ length: 10 }, (_, i) => 'f' + (i + 1) + '.txt');\n\
+                     const results = await Promise.all(paths.map((path) => tools.read({ path })));\n\
+                     text(results.length + ':' + results[0].text);"
+        }),
+    )]);
+    world.script.reply("done");
+
+    let engine = world.open().await;
+    let admit_batches = Arc::new(std::sync::Mutex::new(Vec::<usize>::new()));
+    let observed = admit_batches.clone();
+    engine.line().subscribe_commits(move |publication| {
+        let count = publication
+            .writes
+            .iter()
+            .filter(|write| {
+                matches!(
+                    write,
+                    StorageWrite::DocumentCreate(doc) if doc.address.kind == NESTED_DOC
+                )
+            })
+            .count();
+        if count > 0 {
+            observed.lock().unwrap().push(count);
+        }
+    });
+
+    let id = world.submit(&engine, "go").await;
+    let settled = world.harness.wait(&engine, id).await.unwrap();
+    assert!(matches!(input_state(&settled), InputState::Done { .. }));
+    assert_eq!(read.runs(), 10);
+
+    let entry = &world.entries_of("komo.tool-result").await[0];
+    assert_eq!(entry.data.as_ref().unwrap()["status"], "completed");
+    let view = text_of(&entry.model.as_ref().unwrap()[0]);
+    assert!(view.contains("10:ok"), "{view}");
+
+    let batches = admit_batches.lock().unwrap().clone();
+    assert_eq!(
+        batches,
+        vec![10],
+        "expected all 10 concurrent calls to be admitted in one batch commit on Turso, got {batches:?}"
+    );
+
+    let tasks = world.tasks("komo.tool").await;
+    let outer = tasks
+        .iter()
+        .find(|task| task.input["kind"] == "model")
+        .expect("outer codemode task");
+    assert!(terminal_completed(outer));
+    let mut children: Vec<_> = tasks
+        .iter()
+        .filter(|task| task.input["kind"] == "nested")
+        .collect();
+    children.sort_by_key(|task| task.id);
+    assert_eq!(children.len(), 10);
+    for (idx, child) in children.iter().enumerate() {
+        let key = nested_key(idx + 1);
+        assert_eq!(child.input["key"], key);
+        assert_eq!(child.input["arguments"]["path"], format!("f{}.txt", idx + 1));
+        assert!(terminal_completed(child), "{:?}", child.state);
+        assert!(
+            world
+                .storage_handle()
+                .find_document(&nested_address(outer.id, &key))
+                .await
+                .unwrap()
+                .is_none(),
+            "komo.nested {key} should be retired on Turso"
+        );
+    }
+    assert!(world.live().await.nested_tools.is_none());
+    engine.close().await.unwrap();
+}

@@ -1383,3 +1383,139 @@ async fn a_detached_bash_the_script_did_not_print_is_listed_in_the_result() {
     assert!(view.contains("partial"), "{view}");
     engine.close().await.unwrap();
 }
+
+/// 并发 `Promise.all` 的多个子调用在 `biased; select!` + `AdmitBatcher` 下合并为单次结构性
+/// commit 批量准入，且 `c1..c8` 严格连续、结果全部正确。
+#[tokio::test]
+async fn concurrent_promise_all_calls_are_admitted_in_one_batch_commit() {
+    use super::super::nested::{NESTED_DOC, nested_address, nested_key};
+    use komo_kernel::durable::StorageWrite;
+
+    let world = World::new();
+    let read = Arc::new(TestTool::reader("read", &world.log).with_text("ok"));
+    setup(&world, vec![read.clone()]);
+    script_round(
+        &world,
+        "const paths = Array.from({ length: 8 }, (_, i) => 'f' + (i + 1) + '.txt');\n\
+         const results = await Promise.all(paths.map((path) => tools.read({ path })));\n\
+         text(results.length + ':' + results.map((r) => r.text).join(','));",
+    );
+    let engine = world.open().await;
+    let admit_batches = Arc::new(std::sync::Mutex::new(Vec::<usize>::new()));
+    let observed = admit_batches.clone();
+    engine.line().subscribe_commits(move |publication| {
+        let count = publication
+            .writes
+            .iter()
+            .filter(|write| {
+                matches!(
+                    write,
+                    StorageWrite::DocumentCreate(doc) if doc.address.kind == NESTED_DOC
+                )
+            })
+            .count();
+        if count > 0 {
+            observed.lock().unwrap().push(count);
+        }
+    });
+
+    let id = world.submit(&engine, "go").await;
+    world.harness.wait(&engine, id).await.unwrap();
+
+    let (status, view) = only_result(&world).await;
+    assert_eq!(status, "completed", "{view}");
+    assert!(view.contains("8:ok,ok,ok,ok,ok,ok,ok,ok"), "{view}");
+    assert_eq!(read.runs(), 8);
+
+    let batches = admit_batches.lock().unwrap().clone();
+    assert_eq!(
+        batches,
+        vec![8],
+        "expected all 8 concurrent calls to be admitted in one batch commit, got {batches:?}"
+    );
+    assert!(
+        world
+            .storage
+            .commit_log()
+            .iter()
+            .all(|commit| !commit.writes.is_empty()),
+        "load_docs/read_doc must not produce empty commits"
+    );
+
+    let tasks = world.tasks("komo.tool").await;
+    let owner = outer(&tasks).id;
+    let children = nested(&tasks);
+    assert_eq!(children.len(), 8);
+    for (idx, child) in children.iter().enumerate() {
+        let key = nested_key(idx + 1);
+        assert_eq!(child.input["key"], key);
+        assert_eq!(child.input["arguments"]["path"], format!("f{}.txt", idx + 1));
+        assert!(completed(child), "{:?}", child.state);
+        let address = nested_address(owner, &key);
+        assert!(
+            world
+                .storage
+                .find_document(&address)
+                .await
+                .unwrap()
+                .is_none(),
+            "nested doc {key} should be retired after completion"
+        );
+    }
+    assert!(world.live().await.nested_tools.is_none());
+    engine.close().await.unwrap();
+}
+
+/// `load_docs` 与 `read_doc` 走线外 `find_document`，整个执行与正常收尾（`abort_and_load_docs`）
+/// 期间不会产生任何空 commit。
+#[tokio::test]
+async fn load_docs_and_read_doc_do_not_issue_commits() {
+    use super::super::nested::{nested_address, nested_key};
+
+    let world = World::new();
+    let read = Arc::new(TestTool::reader("read", &world.log).with_text("item"));
+    setup(&world, vec![read.clone()]);
+    script_round(
+        &world,
+        "const out = [];\n\
+         for (let i = 1; i <= 4; i++) {\n\
+           out.push((await tools.read({ path: 's' + i + '.txt' })).text);\n\
+         }\n\
+         text(out.join('-'));",
+    );
+    let engine = world.open().await;
+    let id = world.submit(&engine, "go").await;
+    world.harness.wait(&engine, id).await.unwrap();
+
+    let (status, view) = only_result(&world).await;
+    assert_eq!(status, "completed", "{view}");
+    assert!(view.contains("item-item-item-item"), "{view}");
+    assert_eq!(read.runs(), 4);
+
+    let log = world.storage.commit_log();
+    assert!(
+        log.iter().all(|commit| !commit.writes.is_empty()),
+        "read-only load_docs/read_doc must not issue empty commits: {log:?}"
+    );
+
+    let tasks = world.tasks("komo.tool").await;
+    let owner = outer(&tasks).id;
+    let children = nested(&tasks);
+    assert_eq!(children.len(), 4);
+    for (idx, child) in children.iter().enumerate() {
+        let key = nested_key(idx + 1);
+        assert_eq!(child.input["key"], key);
+        assert!(completed(child), "{:?}", child.state);
+        assert!(
+            world
+                .storage
+                .find_document(&nested_address(owner, &key))
+                .await
+                .unwrap()
+                .is_none(),
+            "nested doc {key} should be retired"
+        );
+    }
+    assert!(world.live().await.nested_tools.is_none());
+    engine.close().await.unwrap();
+}

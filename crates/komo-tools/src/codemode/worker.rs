@@ -132,9 +132,11 @@ fn execute(
         outputs: Vec::new(),
         outstanding: Vec::new(),
         settled: HashMap::new(),
+        pending_defers: Vec::new(),
         store_writes: BTreeMap::new(),
     };
     let end = engine.run(&request, &mut host);
+    host.flush_defers();
     // 失败的脚本一个写入都不交回。
     let store_writes = if end.error.is_none() {
         host.store_writes
@@ -162,6 +164,9 @@ struct WorkerHost<'a, I, O> {
     outstanding: Vec<u32>,
     /// 已经有结果、还没交给引擎的异步调用（含本地被拒的）。
     settled: HashMap<u32, Result<Value, String>>,
+    /// 同一轮同步 JS 里连发的 `defer` 行先缓冲，遇到 `wait` / 同步调用 / `text` / 结束时
+    /// 一次整块写出并 flush，减少管道往返，让宿主侧 `AdmitBatcher` 稳定合批。
+    pending_defers: Vec<u8>,
     /// `store()` 的写入，结束时随 `done` 交回。
     store_writes: BTreeMap<String, Option<String>>,
 }
@@ -175,26 +180,43 @@ impl<I: BufRead, O: Write> WorkerHost<'_, I, O> {
         self.calls += 1;
         Ok(())
     }
+
+    fn flush_defers(&mut self) {
+        if !self.pending_defers.is_empty() {
+            let _ = self.output.write_all(&self.pending_defers);
+            self.pending_defers.clear();
+            let _ = self.output.flush();
+        }
+    }
+
+    fn send_with_defers(&mut self, message: &Value) {
+        if !self.pending_defers.is_empty() {
+            let _ = writeln!(&mut self.pending_defers, "{message}");
+            self.flush_defers();
+        } else {
+            send(self.output, message);
+        }
+    }
+
+    fn ask_with_defers(&mut self, message: &Value) -> Result<Value, String> {
+        self.send_with_defers(message);
+        read_reply(self.input)
+    }
 }
 
 impl<I: BufRead, O: Write> EngineHost for WorkerHost<'_, I, O> {
     fn call(&mut self, call: Result<ToolCall, String>) -> Result<Value, String> {
         self.count()?;
         let call = call?;
-        answer(&ask_host(
-            self.input,
-            self.output,
-            &json!({ "call": call.name, "args": call.args }),
-        )?)
+        answer(&self.ask_with_defers(&json!({ "call": call.name, "args": call.args }))?)
     }
 
     fn defer(&mut self, id: u32, call: Result<ToolCall, String>) {
         match self.count().and(call) {
             Ok(call) => {
-                send(
-                    self.output,
-                    &json!({ "call": call.name, "args": call.args, "id": id, "defer": true }),
-                );
+                let message =
+                    json!({ "call": call.name, "args": call.args, "id": id, "defer": true });
+                let _ = writeln!(&mut self.pending_defers, "{message}");
                 self.outstanding.push(id);
             }
             Err(refused) => {
@@ -221,7 +243,7 @@ impl<I: BufRead, O: Write> EngineHost for WorkerHost<'_, I, O> {
         if waiting.is_empty() {
             return Vec::new();
         }
-        match ask_host(self.input, self.output, &json!({ "wait": waiting })) {
+        match self.ask_with_defers(&json!({ "wait": waiting })) {
             Ok(reply) => {
                 let mut returned = Vec::new();
                 for item in reply
@@ -257,7 +279,7 @@ impl<I: BufRead, O: Write> EngineHost for WorkerHost<'_, I, O> {
     }
 
     fn nondet(&mut self, ask: &Nondet) -> Result<Value, String> {
-        answer(&ask_host(self.input, self.output, &json!({ "os": ask }))?)
+        answer(&self.ask_with_defers(&json!({ "os": ask }))?)
     }
 
     fn text(&mut self, text: String) -> Result<(), String> {
@@ -265,7 +287,7 @@ impl<I: BufRead, O: Write> EngineHost for WorkerHost<'_, I, O> {
         if self.text_bytes > OUTPUT_CAP {
             return Err("text() 的输出合计超过 1 MiB".to_owned());
         }
-        send(self.output, &json!({ "text": text }));
+        self.send_with_defers(&json!({ "text": text }));
         self.outputs.push(text);
         Ok(())
     }
@@ -280,13 +302,8 @@ fn send(output: &mut impl Write, message: &Value) {
     let _ = output.flush();
 }
 
-/// 发一行、读一行答复。宿主断开也是一个 `Err`，脚本里表现成 `ToolError`。
-fn ask_host(
-    input: &mut impl BufRead,
-    output: &mut impl Write,
-    message: &Value,
-) -> Result<Value, String> {
-    send(output, message);
+/// 读一行答复。宿主断开也是一个 `Err`，脚本里表现成 `ToolError`。
+fn read_reply(input: &mut impl BufRead) -> Result<Value, String> {
     let mut line = String::new();
     if !matches!(input.read_line(&mut line), Ok(n) if n > 0) {
         return Err("komo 断开了".into());

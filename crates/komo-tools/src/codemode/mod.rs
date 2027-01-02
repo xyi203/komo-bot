@@ -341,6 +341,7 @@ impl Worker {
             let mut finished: HashMap<u32, Result<serde_json::Value, String>> = HashMap::new();
             loop {
                 let next = tokio::select! {
+                    biased;
                     line = lines.next_line() => line,
                     Some((id, result)) = inflight.next(), if !inflight.is_empty() => {
                         finished.insert(id, result);

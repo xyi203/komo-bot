@@ -62,10 +62,23 @@ impl DetachedRuntime {
 
     /// 已提交的任务记录。
     pub async fn get_task(&self, id: TaskId) -> Result<Option<TaskRecord>, DurableError> {
-        let sched = self.sched.clone();
         self.sched
             .line
-            .read_on_line(move || Box::pin(async move { Ok(sched.storage.task(id).await?) }))
+            .read_storage(move |storage| Box::pin(async move { Ok(storage.task(id).await?) }))
+            .await
+    }
+
+    /// 地址上已提交的 document（线外读，不经过提交线锁）。
+    pub async fn find_document(
+        &self,
+        address: &DocumentAddress,
+    ) -> Result<Option<DocumentRecord>, DurableError> {
+        let address = address.clone();
+        self.sched
+            .line
+            .read_storage(move |storage| {
+                Box::pin(async move { Ok(storage.find_document(&address).await?) })
+            })
             .await
     }
 }
@@ -230,12 +243,11 @@ impl TaskRuntime {
         address: &DocumentAddress,
     ) -> Result<Option<DocumentRecord>, DurableError> {
         self.check()?;
-        let sched = self.sched.clone();
         let address = address.clone();
         self.sched
             .line
-            .read_on_line(move || {
-                Box::pin(async move { Ok(sched.storage.find_document(&address).await?) })
+            .read_storage(move |storage| {
+                Box::pin(async move { Ok(storage.find_document(&address).await?) })
             })
             .await
     }
@@ -306,15 +318,14 @@ impl TaskRuntime {
     /// 已 terminal 的任务的结局，按给定次序；有一个不是 terminal 就拒绝。等待恢复后用。
     pub async fn outcomes(&self, ids: &[TaskId]) -> Result<Vec<TaskOutcome>, DurableError> {
         self.check()?;
-        let sched = self.sched.clone();
         let ids = ids.to_vec();
         self.sched
             .line
-            .read_on_line(move || {
+            .read_storage(move |storage| {
                 Box::pin(async move {
                     let mut outcomes = Vec::with_capacity(ids.len());
                     for id in ids {
-                        match sched.storage.task(id).await?.map(|record| record.state) {
+                        match storage.task(id).await?.map(|record| record.state) {
                             Some(TaskState::Terminal { outcome }) => outcomes.push(outcome),
                             _ => {
                                 return Err(DurableError::rejected(format!(
@@ -332,14 +343,12 @@ impl TaskRuntime {
     /// 从任务所在的 conversation 看得见的已提交 entry。
     pub async fn entry(&self, id: EntryId) -> Result<Option<EntryRecord>, DurableError> {
         self.check()?;
-        let sched = self.sched.clone();
         let conversation = self.invocation.conversation;
         self.sched
             .line
-            .read_on_line(move || {
+            .read_storage(move |storage| {
                 Box::pin(async move {
-                    Ok(sched
-                        .storage
+                    Ok(storage
                         .visible_entry(conversation, id)
                         .await?
                         .map(|stored| stored.entry))

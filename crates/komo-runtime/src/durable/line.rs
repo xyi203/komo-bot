@@ -242,6 +242,21 @@ impl Line {
         f().await.map_err(|error| self.settle_error(error))
     }
 
+    /// 不经过提交线锁直接读存储（走后端 WAL / 只读连接池）：仅用于因果上已知已提交、
+    /// 且不要求与并发写串行化的读取（不可变 entry、已 terminal 任务结局、恢复读等）。
+    /// 线已失败则拒绝；读出致命存储错误照常让整条线失败。
+    pub async fn read_storage<T>(
+        &self,
+        f: impl FnOnce(Arc<dyn Storage>) -> BoxFuture<'static, Result<T, DurableError>>,
+    ) -> Result<T, DurableError> {
+        if let Some(failure) = self.failure() {
+            return Err(DurableError::Failed(failure.to_string()));
+        }
+        f(self.shared.storage.clone())
+            .await
+            .map_err(|error| self.settle_error(error))
+    }
+
     /// 在线上执行一次提交：闭包读 / 暂存，结束后原子写入并发布。
     ///
     /// 排队在封口之前的提交，轮到时若已封口则被拒；轮到并开始的提交不受关闭影响，一定

@@ -1073,29 +1073,21 @@ impl ToolTask {
 /// 槽位里记录的、属于这次尝试的子进程。
 async fn recorded_child(rt: &TaskRuntime, attempt: u32) -> Result<Option<ChildRef>, TaskError> {
     let conversation = rt.conversation();
-    let found = Arc::new(Mutex::new(None));
-    let out = found.clone();
-    // 只读：不返回新状态，也不写任何东西。
-    rt.commit(move |tx, task| {
-        Box::pin(async move {
-            let live = live::load(tx, conversation).await?;
-            let child = live.slot(task.id()).and_then(|slot| {
-                if slot.attempt != Some(attempt) {
-                    return None;
-                }
-                Some(ChildRef {
-                    pid: slot.pid?,
-                    pgid: slot.pgid,
-                    started_at: slot.started_at,
-                })
-            });
-            *out.lock().unwrap_or_else(|e| e.into_inner()) = child;
-            Ok(None::<NextTaskState>)
+    let Some(document) = rt.find_document(&live::live_address(conversation)).await? else {
+        return Ok(None);
+    };
+    let live: live::LiveState = serde_json::from_value(document.value)
+        .map_err(|e| TaskError::new(format!("komo.live is malformed: {e}")))?;
+    Ok(live.slot(rt.task_id()).and_then(|slot| {
+        if slot.attempt != Some(attempt) {
+            return None;
+        }
+        Some(ChildRef {
+            pid: slot.pid?,
+            pgid: slot.pgid,
+            started_at: slot.started_at,
         })
-    })
-    .await?;
-    let child = *found.lock().unwrap_or_else(|e| e.into_inner());
-    Ok(child)
+    }))
 }
 
 fn parse_input(task: &RunningTask) -> Result<Input, TaskError> {

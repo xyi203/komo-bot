@@ -373,3 +373,166 @@ async fn sleep_waits_for_the_clock_and_rejects_when_the_task_is_aborted() {
     assert_eq!(log.count("abort handler"), 1);
     engine.close().await.unwrap();
 }
+
+/// 因果上已知已提交的线外读不阻塞于持有 `Line::gate` 的提交；致命存储错误仍让整条线失败。
+#[tokio::test(start_paused = true)]
+async fn offline_reads_bypass_commit_gate_and_fatal_errors_fail_the_line() {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use komo_kernel::durable::{EntryId, StorageError};
+    use tokio::sync::Notify;
+
+    let env = Env::new();
+    let sibling = kind("offline_sibling")
+        .phase("start", |_task, rt| async move {
+            rt.commit_next(done(json!("sibling"))).await?;
+            Ok(())
+        })
+        .build();
+    env.install(&sibling);
+    let engine = env.open_running().await;
+    let sibling_id = spawn(&engine, &sibling, json!({})).await;
+    settle(&engine, sibling_id).await;
+
+    let leaked_line: Arc<Mutex<Option<super::super::line::Line>>> = Default::default();
+    let line_slot = leaked_line.clone();
+    let reader = kind("offline_reader")
+        .phase("start", move |task, rt| {
+            let line_slot = line_slot.clone();
+            async move {
+                *line_slot.lock().unwrap() = Some(rt.line());
+                let conversation = task.record.conversation;
+                let address = DocumentAddress {
+                    kind: "test.offline".into(),
+                    scope: DocumentScope::Conversation { conversation },
+                    key: None,
+                };
+                let doc_addr = address.clone();
+                let entry_id_slot: Arc<Mutex<Option<EntryId>>> = Default::default();
+                let entry_out = entry_id_slot.clone();
+                rt.commit(move |tx, _current| {
+                    Box::pin(async move {
+                        let entry = tx
+                            .append_entry(
+                                conversation,
+                                EntryDraft::new("test.offline").with_data(json!({"ok": true})),
+                            )
+                            .await?;
+                        tx.put_document(doc_addr, 1, json!({"v": 42})).await?;
+                        *entry_out.lock().unwrap() = Some(entry.id);
+                        Ok(None)
+                    })
+                })
+                .await?;
+                let entry_id = entry_id_slot.lock().unwrap().expect("entry committed");
+
+                let entered = Arc::new(Notify::new());
+                let release = Arc::new(Notify::new());
+                let entered_tx = entered.clone();
+                let release_tx = release.clone();
+                let detached = rt.detached();
+                let holder = tokio::spawn(async move {
+                    detached
+                        .commit(move |_tx| {
+                            Box::pin(async move {
+                                entered_tx.notify_one();
+                                release_tx.notified().await;
+                                Ok(())
+                            })
+                        })
+                        .await
+                });
+                entered.notified().await;
+
+                // 提交闭包仍持着 Line::gate，下列线外读必须立刻返回。
+                let limit = Duration::from_millis(200);
+                let entry = tokio::time::timeout(limit, rt.entry(entry_id))
+                    .await
+                    .expect("entry read must not block on commit gate")?;
+                assert_eq!(
+                    entry.expect("entry exists").data,
+                    Some(json!({"ok": true}))
+                );
+
+                let doc = tokio::time::timeout(limit, rt.find_document(&address))
+                    .await
+                    .expect("find_document must not block on commit gate")?;
+                assert_eq!(doc.expect("document exists").value, json!({"v": 42}));
+
+                let detached_doc =
+                    tokio::time::timeout(limit, rt.detached().find_document(&address))
+                        .await
+                        .expect("detached find_document must not block on commit gate")?;
+                assert_eq!(
+                    detached_doc.expect("document exists").value,
+                    json!({"v": 42})
+                );
+
+                let detached_task =
+                    tokio::time::timeout(limit, rt.detached().get_task(sibling_id))
+                        .await
+                        .expect("detached get_task must not block on commit gate")?;
+                assert_eq!(detached_task.expect("sibling exists").id, sibling_id);
+
+                let outcomes = tokio::time::timeout(limit, rt.outcomes(&[sibling_id]))
+                    .await
+                    .expect("outcomes must not block on commit gate")?;
+                assert_eq!(
+                    outcomes,
+                    vec![TaskOutcome::Completed {
+                        result: json!("sibling")
+                    }]
+                );
+
+                let raw = tokio::time::timeout(
+                    limit,
+                    rt.line().read_storage(move |storage| {
+                        Box::pin(async move { Ok(storage.task(sibling_id).await?) })
+                    }),
+                )
+                .await
+                .expect("read_storage must not block on commit gate")?;
+                assert_eq!(raw.expect("sibling exists").id, sibling_id);
+
+                release.notify_one();
+                holder.await.expect("holder join")?;
+
+                rt.commit_next(done(json!("ok"))).await?;
+                Ok(())
+            }
+        })
+        .build();
+    env.install(&reader);
+    let reader_id = spawn(&engine, &reader, json!({})).await;
+    assert_eq!(
+        outcome_of(&settle(&engine, reader_id).await),
+        &TaskOutcome::Completed { result: json!("ok") }
+    );
+
+    // 线外读返回致命存储错误时，整条线照常进入 failed 状态。
+    let line = leaked_line.lock().unwrap().clone().expect("line captured");
+    let err = line
+        .read_storage::<()>(|_storage| {
+            Box::pin(async move { Err(DurableError::Storage(StorageError::Backend("read boom".into()))) })
+        })
+        .await
+        .expect_err("fatal read error should be returned");
+    assert!(matches!(err, DurableError::Storage(_)), "{err:?}");
+    assert!(line.is_sealed());
+    assert!(line.failure().is_some());
+
+    let rejected = line
+        .read_storage::<()>(|_storage| Box::pin(async move { Ok(()) }))
+        .await
+        .expect_err("failed line must reject subsequent read_storage");
+    assert!(matches!(rejected, DurableError::Failed(_)), "{rejected:?}");
+
+    let commit_err = engine
+        .commit(|_tx| Box::pin(async move { Ok(()) }))
+        .await
+        .expect_err("failed line must reject subsequent commit");
+    assert!(matches!(commit_err, DurableError::Failed(_)), "{commit_err:?}");
+
+    engine.close().await.unwrap();
+}

@@ -35,24 +35,36 @@ pub(super) async fn host_error(stop: &CancellationToken, error: DurableError) ->
     uncertain(format!("codemode 的状态提交失败：{error}；停止脚本"))
 }
 
+/// 先读出外层名下所有嵌套调用的 document；若仍有 `result` 为空的在跑任务，并发 abort 并等它们终结后
+/// 再重新读一次最新文档返回。正常结束（全部已有结果）时只扫一遍，不再重复 `load_docs`。
+pub(super) async fn abort_and_load_docs(
+    host: &DetachedRuntime,
+    outer: TaskId,
+) -> Result<Vec<NestedDoc>, DurableError> {
+    let docs = load_docs(host, outer).await?;
+    let live: Vec<TaskId> = docs
+        .iter()
+        .filter(|doc| doc.result.is_none())
+        .map(|doc| doc.task_id)
+        .collect();
+    if live.is_empty() {
+        return Ok(docs);
+    }
+    let aborts = live.into_iter().map(|id| {
+        let host = host.clone();
+        async move {
+            if let Err(error) = host.abort_task(id).await {
+                tracing::debug!(task = %id, %error, "abort 嵌套任务没成功");
+            }
+        }
+    });
+    futures_util::future::join_all(aborts).await;
+    load_docs(host, outer).await
+}
+
 /// abort 外层名下所有还活着的嵌套任务并等它们终结。它们是 conversation 名下的后台任务，不随外层
 /// 级联，按 document 里的任务 ID 一个个收。失败不挡路。
 /// 终结那笔提交会把结果写进 document，所以 `result` 已有的不再 abort（正常结束时绝大多数都是这样）。
 pub(in crate::durable::harness) async fn abort_nested(host: &DetachedRuntime, outer: TaskId) {
-    let Ok(docs) = load_docs(host, outer).await else {
-        return;
-    };
-    let live = docs
-        .iter()
-        .filter(|doc| doc.result.is_none())
-        .map(|doc| doc.task_id)
-        .map(|id| {
-            let host = host.clone();
-            async move {
-                if let Err(error) = host.abort_task(id).await {
-                    tracing::debug!(task = %id, %error, "abort 嵌套任务没成功");
-                }
-            }
-        });
-    futures_util::future::join_all(live).await;
+    let _ = abort_and_load_docs(host, outer).await;
 }

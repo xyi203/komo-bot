@@ -195,9 +195,7 @@ impl GenerationTask {
         }
 
         // 压缩判断（spec §8.3 / §8.7）：这个生成还没等过压缩才判。
-        let mut revised_from = revises
-            .then(|| first_revised(conversation, entries, view, &drafts))
-            .flatten();
+        let mut decayed = false;
         // 刚采用了模型自己的编辑：上下文刚被它减过，估价还是编辑之前的，这一圈不判压缩——
         // 下一圈按真实用量再判。
         if compacted.is_none() && !edited {
@@ -234,10 +232,13 @@ impl GenerationTask {
                         "decision": decision,
                     }));
                     drafts.insert(0, draft);
-                    revised_from = first_revised(conversation, &entries, &view, &drafts);
+                    decayed = true;
                 }
             }
         }
+        let revised_from = (revises || decayed)
+            .then(|| first_revised(conversation, entries, view, &drafts))
+            .flatten();
 
         let newest = entries.last().map(|entry| entry.id);
         let request = Checkpoint::Request {
@@ -308,6 +309,15 @@ impl GenerationTask {
                 {
                     run.metered_round = run.rounds;
                     run.notes.clear();
+                    live_dirty = true;
+                }
+                let expected = GenerationLive {
+                    attempt,
+                    message: None,
+                    retry: None,
+                };
+                if live.generation.as_ref() != Some(&expected) {
+                    live.generation = Some(expected);
                     live_dirty = true;
                 }
                 if live_dirty {

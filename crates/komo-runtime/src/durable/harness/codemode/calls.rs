@@ -509,9 +509,10 @@ pub(super) async fn read_doc(
     key: &str,
 ) -> Result<Option<NestedDoc>, DurableError> {
     match host.find_document(&nested_address(outer, key)).await? {
-        Some(record) => Ok(Some(serde_json::from_value::<NestedDoc>(record.value).map_err(
-            |e| DurableError::rejected(format!("komo.nested is malformed: {e}")),
-        )?)),
+        Some(record) => Ok(Some(
+            serde_json::from_value::<NestedDoc>(record.value)
+                .map_err(|e| DurableError::rejected(format!("komo.nested is malformed: {e}")))?,
+        )),
         None => Ok(None),
     }
 }

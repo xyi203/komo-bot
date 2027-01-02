@@ -399,7 +399,10 @@ async fn codemode_promise_all_runs_with_batched_admission_on_turso() {
     for (idx, child) in children.iter().enumerate() {
         let key = nested_key(idx + 1);
         assert_eq!(child.input["key"], key);
-        assert_eq!(child.input["arguments"]["path"], format!("f{}.txt", idx + 1));
+        assert_eq!(
+            child.input["arguments"]["path"],
+            format!("f{}.txt", idx + 1)
+        );
         assert!(terminal_completed(child), "{:?}", child.state);
         assert!(
             world

@@ -450,10 +450,7 @@ async fn offline_reads_bypass_commit_gate_and_fatal_errors_fail_the_line() {
                 let entry = tokio::time::timeout(limit, rt.entry(entry_id))
                     .await
                     .expect("entry read must not block on commit gate")?;
-                assert_eq!(
-                    entry.expect("entry exists").data,
-                    Some(json!({"ok": true}))
-                );
+                assert_eq!(entry.expect("entry exists").data, Some(json!({"ok": true})));
 
                 let doc = tokio::time::timeout(limit, rt.find_document(&address))
                     .await
@@ -469,10 +466,9 @@ async fn offline_reads_bypass_commit_gate_and_fatal_errors_fail_the_line() {
                     json!({"v": 42})
                 );
 
-                let detached_task =
-                    tokio::time::timeout(limit, rt.detached().get_task(sibling_id))
-                        .await
-                        .expect("detached get_task must not block on commit gate")?;
+                let detached_task = tokio::time::timeout(limit, rt.detached().get_task(sibling_id))
+                    .await
+                    .expect("detached get_task must not block on commit gate")?;
                 assert_eq!(detached_task.expect("sibling exists").id, sibling_id);
 
                 let outcomes = tokio::time::timeout(limit, rt.outcomes(&[sibling_id]))
@@ -507,14 +503,20 @@ async fn offline_reads_bypass_commit_gate_and_fatal_errors_fail_the_line() {
     let reader_id = spawn(&engine, &reader, json!({})).await;
     assert_eq!(
         outcome_of(&settle(&engine, reader_id).await),
-        &TaskOutcome::Completed { result: json!("ok") }
+        &TaskOutcome::Completed {
+            result: json!("ok")
+        }
     );
 
     // 线外读返回致命存储错误时，整条线照常进入 failed 状态。
     let line = leaked_line.lock().unwrap().clone().expect("line captured");
     let err = line
         .read_storage::<()>(|_storage| {
-            Box::pin(async move { Err(DurableError::Storage(StorageError::Backend("read boom".into()))) })
+            Box::pin(async move {
+                Err(DurableError::Storage(StorageError::Backend(
+                    "read boom".into(),
+                )))
+            })
         })
         .await
         .expect_err("fatal read error should be returned");
@@ -532,7 +534,10 @@ async fn offline_reads_bypass_commit_gate_and_fatal_errors_fail_the_line() {
         .commit(|_tx| Box::pin(async move { Ok(()) }))
         .await
         .expect_err("failed line must reject subsequent commit");
-    assert!(matches!(commit_err, DurableError::Failed(_)), "{commit_err:?}");
+    assert!(
+        matches!(commit_err, DurableError::Failed(_)),
+        "{commit_err:?}"
+    );
 
     engine.close().await.unwrap();
 }

@@ -153,11 +153,18 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     } else {
         None
     };
-    let prepared_migration = komo_app::config::prepare_bot_migration(&home, clock.now())?;
+    let prepared_migration = match komo_app::config::prepare_bot_migration(&home, clock.now()) {
+        // 装过好配置就早已迁过，这里只可能是文件写坏了，下面拿上一份好的顶上。
+        Err(error) if komo_app::config::has_last_good(&home) => {
+            tracing::warn!(%error, "没看要不要迁移旧配置");
+            None
+        }
+        prepared => prepared?,
+    };
 
-    // 1. 读配置。**校验不过一个快照都不装**（§3 第 1 步）。
+    // 1. 读配置。校验不过的不装，用上一份好的（§3）；连那份也没有才起不来。
     let load = LoadOptions::at(&home);
-    let config = Arc::new(ConfigHolder::load(&load)?);
+    let config = Arc::new(ConfigHolder::start(&load)?);
     let snapshot = config.current();
     let home = config.home().to_path_buf();
     for issue in config.warnings() {

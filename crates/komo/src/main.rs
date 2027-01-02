@@ -215,9 +215,10 @@ async fn run_foreground(home: &Path) -> Result<(), Box<dyn std::error::Error>> {
     init_if_fresh(home)?;
     // OTLP 端点是启动期键：在装 tracing 之前读，exporter 随 subscriber 一起建好。
     // 读不出配置不在这里报——`run` 自己会带着原因失败。
-    let endpoint = komo_gateway::config::load_config(&komo_gateway::config::LoadOptions::at(home))
-        .ok()
-        .and_then(|loaded| loaded.snapshot.start_only.otlp_endpoint.clone());
+    let endpoint =
+        komo_gateway::config::load_or_last_good(&komo_gateway::config::LoadOptions::at(home))
+            .ok()
+            .and_then(|loaded| loaded.snapshot.start_only.otlp_endpoint.clone());
     let status = std::sync::Arc::new(komo_gateway::TelemetryStatus::new(endpoint.clone()));
     let telemetry = endpoint.as_deref().map(|endpoint| {
         telemetry::Telemetry::build(endpoint, &host_name(), std::sync::Arc::clone(&status))

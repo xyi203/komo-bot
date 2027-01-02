@@ -19,6 +19,7 @@ mod error;
 mod file;
 mod holder;
 mod init;
+mod last_good;
 mod migrate;
 mod reloader;
 mod settings;
@@ -49,11 +50,13 @@ pub use env::{
 };
 pub use error::ConfigError;
 pub use file::{DEFAULT_LISTEN, SEALED_ENV_FILE, Sources};
+pub(crate) use holder::write_atomic;
 pub use holder::{ConfigHolder, ReloadReport};
 pub use init::{
     API_KEY_VARIABLE, InitError, InitReport, config_template, env_template, init_home,
     init_if_fresh,
 };
+pub use last_good::{has_last_good, load_or_last_good};
 pub use migrate::{
     BotMigrationEntry, BotMigrationState, clear_migration_state, prepare_bot_migration,
     save_migration_state,
@@ -100,6 +103,16 @@ pub struct Loaded {
 /// `KOMO_LISTEN` 是另一个被认识的 `KOMO_*` 覆盖，优先级是 默认 < 文件 < 环境。
 pub fn load_config(options: &LoadOptions) -> Result<Loaded, ConfigError> {
     let home = env::resolve_home(options.home.as_deref())?;
+    load_from(options, &Sources::under(&home).config, None)
+}
+
+/// `config` 和 `bots` 是从哪里读原文；相对路径和别的文件仍以数据目录为准。
+fn load_from(
+    options: &LoadOptions,
+    config: &Path,
+    bots: Option<&Path>,
+) -> Result<Loaded, ConfigError> {
+    let home = env::resolve_home(options.home.as_deref())?;
     let sources = Sources::under(&home);
     let env_error = |e: std::io::Error| ConfigError::Io {
         path: sources.env.clone(),
@@ -110,8 +123,8 @@ pub fn load_config(options: &LoadOptions) -> Result<Loaded, ConfigError> {
         .map_err(env_error)?;
     let secrets = env::secrets_from_text(Some(&stored.text), &sources.env).map_err(env_error)?;
 
-    let (file, unknown) = read_config(&sources.config)?;
-    let mut loaded = assemble_checked(file, unknown, home, sources, secrets, &options.caps)?;
+    let (file, unknown) = read_config(config)?;
+    let mut loaded = assemble_checked(file, unknown, home, sources, secrets, &options.caps, bots)?;
     loaded
         .issues
         .extend(stored.locked.map(|reason| ConfigIssue {
@@ -150,8 +163,16 @@ pub fn check_candidate(
         message: e.to_string(),
     })?;
     let (file, unknown) = parse_config(&sources.config, config_text)?;
-    assemble_checked(file, unknown, home.to_path_buf(), sources, secrets, caps)
-        .map(|loaded| loaded.issues)
+    assemble_checked(
+        file,
+        unknown,
+        home.to_path_buf(),
+        sources,
+        secrets,
+        caps,
+        None,
+    )
+    .map(|loaded| loaded.issues)
 }
 
 fn assemble_checked(
@@ -161,9 +182,10 @@ fn assemble_checked(
     sources: Sources,
     secrets: Secrets,
     caps: &EffortCapabilities,
+    bots: Option<&Path>,
 ) -> Result<Loaded, ConfigError> {
     let (snapshot, bot_unknown) =
-        file::assemble(file, &home, &sources, &secrets, Timestamp::now())?;
+        file::assemble(file, &home, &sources, &secrets, Timestamp::now(), bots)?;
     unknown.extend(bot_unknown);
 
     let mut issues = validate_with(&snapshot, caps);

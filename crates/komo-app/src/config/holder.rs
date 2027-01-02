@@ -18,7 +18,7 @@ use komo_kernel::protocol::config::{ConfigIssue, ConfigSnapshot, KeyPath, Source
 use super::env::EnvStore;
 use super::error::ConfigError;
 use super::file::Sources;
-use super::{LoadOptions, Loaded, check_candidate, load_config};
+use super::{LoadOptions, Loaded, check_candidate, last_good, load_config};
 use komo_llm::{EffortCapabilities, Secrets};
 
 /// 一次重载的结果。**只有键名**——值不进来，凭证更不进来（§3 第 3 步）。
@@ -91,6 +91,21 @@ impl ConfigHolder {
     pub fn load(options: &LoadOptions) -> Result<Self, ConfigError> {
         let loaded = load_config(options)?;
         Ok(Self::adopt(loaded, options.caps.clone()))
+    }
+
+    /// Gateway 启动用：文件坏了就拿上一份好的顶上，并从此留着每一份装上的。
+    pub fn start(options: &LoadOptions) -> Result<Self, ConfigError> {
+        match load_config(options) {
+            Ok(loaded) => {
+                let holder = Self::adopt(loaded, options.caps.clone());
+                last_good::keep(&holder.home, &holder.sources, &holder.current());
+                Ok(holder)
+            }
+            Err(error) => {
+                let loaded = last_good::fall_back(options, error)?;
+                Ok(Self::adopt(loaded, options.caps.clone()))
+            }
+        }
     }
 
     /// 已经有一份加载结果时（测试、或者启动时已经加载过一次）。
@@ -255,6 +270,7 @@ impl ConfigHolder {
             loaded_at: next.snapshot.loaded_at,
         };
 
+        last_good::keep(&self.home, &self.sources, &next.snapshot);
         // 原子替换。
         self.current.store(Arc::new(next));
         Ok(report)

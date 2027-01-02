@@ -673,8 +673,12 @@ impl Sources {
 
     pub fn all(&self) -> Vec<PathBuf> {
         let mut paths = vec![self.config.clone(), self.env.clone(), self.sealed.clone()];
-        paths.extend(bot_toml_files(&self.bots_dir));
+        paths.extend(self.bot_files());
         paths
+    }
+
+    pub fn bot_files(&self) -> Vec<PathBuf> {
+        bot_toml_files(&self.bots_dir)
     }
 
     /// 存在的那些文件的 mtime——`changed_since` 比的就是它（§3）。
@@ -733,6 +737,7 @@ pub(super) fn assemble(
     sources: &Sources,
     secrets: &Secrets,
     now: Timestamp,
+    bots: Option<&Path>,
 ) -> Result<(ConfigSnapshot, Vec<String>), ConfigError> {
     let base = sources
         .config
@@ -850,7 +855,7 @@ pub(super) fn assemble(
     let mut model_catalog = assemble_catalog(file.model_providers, file.model, &sources.config)?;
     add_agents(&mut model_catalog, &file.acp.agents);
     let (agents, _bot_paths, bot_unknown) =
-        super::bots::load_bots(&data_dir.join("bots"), &data_dir)?;
+        super::bots::load_bots(bots.unwrap_or(&data_dir.join("bots")), &data_dir)?;
     if agents.is_empty() {
         return Err(ConfigError::Missing {
             key: KeyPath::new("default_bot"),

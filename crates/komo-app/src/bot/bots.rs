@@ -5,11 +5,12 @@
 //! 归属规则：介入与提问落在哪个 bot 由发起它们的会话定（[`DurableCore::bot_of`]）；事项属于操作者本人、
 //! 不分 bot（`http::items` 开头）；重复 automation 归建它的 bot（`CronJob.bot`），没记的、建它的 bot 已经删除的算默认 bot。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 
 use crate::config::{
-    BotPatch, EditError, bot_toml_path, check_name_free, create_bot_toml, edit_bot_toml_file,
-    patch_bot_toml_text,
+    BotPatch, EditError, Sources, bot_toml_path, check_name_free, create_bot_toml,
+    edit_bot_toml_file, patch_bot_toml_text, write_atomic,
 };
 use jiff::Timestamp;
 use komo_kernel::protocol::config::ConfigSnapshot;
@@ -214,7 +215,7 @@ pub(crate) fn profile_of(bots: &Bots, id: &str) -> OperationResult<AgentProfile>
         .ok_or_else(|| OperationError::not_found(format!("bot `{id}`")))
 }
 
-/// 持 config 编辑锁执行 bot 配置改写并触发热重载。
+/// 持 config 编辑锁执行 bot 配置改写并触发热重载；装不上就把 `bot.toml` 写回原样。
 pub(crate) async fn run_bot_edit<T>(
     bots: &Bots,
     action: impl FnOnce(&str, &ConfigSnapshot) -> Result<T, EditError>,
@@ -222,10 +223,33 @@ pub(crate) async fn run_bot_edit<T>(
     let holder = &bots.base.config;
     let _writing = holder.edit_lock().lock().await;
     let snapshot = holder.current();
+    let before = bot_texts(holder.sources());
     let result =
         action(&snapshot.start_only.data_dir.to_string_lossy(), &snapshot).map_err(edit_failure)?;
-    let _ = bots.base.reloader.reload().await?;
+    if let Err(error) = bots.base.reloader.reload().await {
+        put_back(holder.sources(), &before);
+        return Err(error);
+    }
     Ok(result)
+}
+
+fn bot_texts(sources: &Sources) -> BTreeMap<PathBuf, String> {
+    let read = |path: PathBuf| Some((path.clone(), std::fs::read_to_string(path).ok()?));
+    sources.bot_files().into_iter().filter_map(read).collect()
+}
+
+/// 新建的那个整个拿掉，改过的写回去。
+fn put_back(sources: &Sources, before: &BTreeMap<PathBuf, String>) {
+    for (path, text) in bot_texts(sources) {
+        let undone = match before.get(&path) {
+            None => path.parent().map_or(Ok(()), std::fs::remove_dir_all),
+            Some(old) if *old != text => write_atomic(&path, old, None),
+            Some(_) => Ok(()),
+        };
+        if let Err(error) = undone {
+            tracing::error!(%error, path = %path.display(), "没装上的 bot 配置没能写回原样");
+        }
+    }
 }
 
 fn edit_failure(error: EditError) -> OperationError {
@@ -612,6 +636,34 @@ const WORKERS_SHOWN: usize = 12;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 别处的配置坏着时改 Bot 也装不上：要告诉用户，文件不留半截。
+    #[tokio::test]
+    async fn an_edit_that_cannot_be_installed_leaves_the_files_as_they_were() {
+        use crate::test_support::harness::Home;
+        use crate::test_support::{DEFAULT_BOT_ID, FakeLlm};
+        let home = Home::new();
+        let gw = home.start(FakeLlm::new(vec![])).await;
+        let sources = gw.state().config.sources().clone();
+        let good = std::fs::read_to_string(&sources.config).unwrap();
+        std::fs::write(&sources.config, "[model").unwrap();
+        let before = bot_texts(&sources);
+
+        let bots = gw.state().bots();
+        let rename = BotUpdateRequest {
+            name: Some("新名字".into()),
+            ..Default::default()
+        };
+        assert!(bots.update(DEFAULT_BOT_ID, rename.clone()).await.is_err());
+        let create = serde_json::from_value(serde_json::json!({ "name": "另一个" })).unwrap();
+        assert!(super::create(&bots, create).await.is_err());
+        assert_eq!(bot_texts(&sources), before);
+
+        std::fs::write(&sources.config, good).unwrap();
+        bots.update(DEFAULT_BOT_ID, rename).await.unwrap();
+        assert_ne!(bot_texts(&sources), before);
+        gw.stop().await;
+    }
 
     fn bot(id: &str, status: BotStatus, at: i64) -> BotRow {
         BotRow {

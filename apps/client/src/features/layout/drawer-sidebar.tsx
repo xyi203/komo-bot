@@ -99,7 +99,7 @@ function BotRowLink({ bot, current }: { bot: BotRow; current: boolean }) {
       <Link {...botRowLink(bot.id)} aria-label={label} aria-current={current ? "page" : undefined} className={cn("flex h-12 min-w-0 shrink-0 items-center gap-3 rounded-card px-2 text-text no-underline transition-colors", current ? "bg-active" : "active:bg-hover")}>
         <span className="relative shrink-0">
           <BotAvatar bot={bot} className="size-8" />
-          <StatusDot bot={bot} className={cn("absolute -right-0.5 -bottom-0.5", current ? "shadow-[0_0_0_2.5px_var(--color-active)]" : "shadow-[0_0_0_2.5px_var(--color-under)]")} />
+          <StatusDot bot={bot} className={cn("absolute -right-0.5", bot.default ? "-top-0.5" : "-bottom-0.5", current ? "shadow-[0_0_0_2.5px_var(--color-active)]" : "shadow-[0_0_0_2.5px_var(--color-under)]")} />
         </span>
         <BotName bot={bot} className="text-[17px] leading-6" />
       </Link>

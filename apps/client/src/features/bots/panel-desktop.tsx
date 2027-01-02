@@ -11,7 +11,6 @@ import { errorText } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { BotAvatar } from "./bot-avatar";
-import { KomoMark } from "./bot-name";
 import { panelBody, PanelHeader, WithDetail } from "./bot-panel-page";
 import { AboutGroup, DeskAction, DeskGroup, deskLink, DeskRow, DeskTabs, ModeGroup } from "./desktop-parts";
 import { isOn, listed, useChangeAutomation, useNewAutomation, when } from "./panel-automations";
@@ -39,7 +38,6 @@ export function DesktopPanel({ bot, onClose }: { bot: BotRow; onClose: () => voi
                 <BotAvatar bot={bot} className="size-15" />
                 <div className="mt-3 flex max-w-full items-center">
                   <Name detail={detail} />
-                  {detail.default && <KomoMark className="-ml-1 size-4.5" />}
                 </div>
               </div>
               <DeskTabs

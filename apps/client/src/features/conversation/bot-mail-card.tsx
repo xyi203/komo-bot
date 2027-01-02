@@ -16,7 +16,7 @@ export function BotMailCard({ mail, className }: { mail: BotMail; className?: st
     <div className={cn("mb-3.5 min-w-0 rounded-[22px] bot-bubble px-4 py-3", className)}>
       <div className="flex min-w-0 items-center gap-2.5">
         <BotAvatar bot={bot ?? { name: mail.from }} />
-        <BotName bot={bot ?? { name: mail.from, default: false }} className="text-label font-semibold" />
+        <BotName bot={bot ?? { name: mail.from }} className="text-label font-semibold" />
         <Pill tone="off">{mailKindLabel(mail.kind)}</Pill>
         <span className="num ml-auto shrink-0 text-small text-faint">{mail.id}</span>
       </div>

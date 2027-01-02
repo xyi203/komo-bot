@@ -8,13 +8,14 @@
 //! `Busy` / `Conflict` 409（`NotOpen` 说清是哪种状态）、请求键冲突 409、`Internal` 500。
 
 use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use komo_kernel::durable::legacy_ids;
 use komo_kernel::protocol::http::{
     ArchiveSessionRequest, ChatListResponse, CreateSessionRequest, DeleteSessionRequest,
-    PurgeBlocked, PurgeSessionRequest, PurgeSessionResponse, QueuedInputs, SessionDetail,
-    SessionLifecycleResponse, SessionListQuery, SessionListResponse, SessionModel,
+    PurgeBlocked, PurgeSessionRequest, PurgeSessionResponse, QueuedInputs, ReactRequest,
+    SessionDetail, SessionLifecycleResponse, SessionListQuery, SessionListResponse, SessionModel,
     SessionSearchQuery, SessionSearchResponse, SessionSummary, SetSessionModelRequest,
     SubmitRunRequest, SubmitRunResponse,
 };
@@ -53,6 +54,7 @@ pub fn routes() -> Router<Api> {
         .route("/v1/sessions/{id}/restore", post(restore))
         .route("/v1/sessions/{id}/archive", post(archive))
         .route("/v1/sessions/{id}/remove", post(remove))
+        .route("/v1/sessions/{id}/reactions", post(react))
 }
 
 /// query 里那个开关开着吗。`?all`、`?all=1`、`?all=true`、`?all=yes` 都算开（
@@ -507,6 +509,16 @@ async fn lifecycle_response(
         cancelled: outcome.cancelled,
         notices,
     }))
+}
+
+/// `POST /v1/sessions/{id}/reactions`：给一条消息点表情或收回（`app::chat::chats::react`）。
+async fn react(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    Json(request): Json<ReactRequest>,
+) -> ApiResult<StatusCode> {
+    api.state.core()?.react(&id, request).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `POST /v1/sessions/{id}/purge`（§8.10 第 3 条）：要求已 `deleted`；有没做完的工作（或记忆证据、

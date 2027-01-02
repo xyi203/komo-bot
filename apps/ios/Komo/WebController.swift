@@ -26,6 +26,7 @@ final class WebController: UIViewController, WKNavigationDelegate, WKUIDelegate,
         configuration.allowsInlineMediaPlayback = true
         // 设备列表里靠它认出是 App。
         configuration.applicationNameForUserAgent = "Mobile/15E148 KomoApp/1"
+        configuration.userContentController.add(Haptic(), name: "komoHaptic")
         web = PageView(frame: .zero, configuration: configuration)
         super.init(nibName: nil, bundle: nil)
     }
@@ -163,6 +164,13 @@ final class WebController: UIViewController, WKNavigationDelegate, WKUIDelegate,
     /// 后台时 iOS 可能收走网页进程，不重新加载就是一片空白。
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         webView.reload()
+    }
+}
+
+/// 网页里长按消息时震一下：iPhone 的网页自己不能震。
+private final class Haptic: NSObject, WKScriptMessageHandler {
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
     }
 }
 

@@ -186,6 +186,7 @@ export type { PurgeBlocker } from "./PurgeBlocker";
 export type { PurgeSessionResponse } from "./PurgeSessionResponse";
 export type { QueuedInput } from "./QueuedInput";
 export type { QueuedInputs } from "./QueuedInputs";
+export type { ReactRequest } from "./ReactRequest";
 export type { ReceiptDocument } from "./ReceiptDocument";
 export type { ReplyCard } from "./ReplyCard";
 export type { ReplyFrom } from "./ReplyFrom";

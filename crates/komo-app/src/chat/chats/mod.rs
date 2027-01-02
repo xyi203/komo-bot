@@ -6,6 +6,7 @@
 //!
 //! - [`list`]：`GET /v1/chats` 的行（标题、最后一句话、时间、在等你、在跑）与排序；
 //! - [`say`]：往对话里投一句话的原语（不起 Run，进下一轮上下文，同一个关联键只投一次）；
+//! - [`react`]：给一条消息点表情，bot 下一轮读得到；
 //! - [`attention`]：停住的运行（介入）在它所在的对话里开口，以及 `komo` 工具的 `intervention.*`。
 //!
 //! 这一层只读已有的会话、介入与 entry，不新增存储；唯一新写的是 `say` 落下的那条 entry 与会话行的
@@ -16,6 +17,7 @@ pub mod bots;
 #[cfg(test)]
 mod chats_tests;
 pub mod list;
+mod react;
 pub mod say;
 
 use std::collections::HashMap;

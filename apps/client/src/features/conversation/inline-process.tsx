@@ -1,6 +1,6 @@
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
-import { BotBubble } from "./bubble";
+import { BotMessage } from "./bubble";
 import type { Turn } from "./model";
 import { segments } from "./process";
 import { Said } from "./said";
@@ -12,9 +12,9 @@ import { Said } from "./said";
 export function InlineProcess({ turn }: { turn: Turn }) {
   return segments(turn.process).map((part) =>
     part.kind === "text" ? (
-      <BotBubble key={part.id} text={part.text} className="process-in mt-3" />
+      <BotMessage key={part.id} message={{ event: part.id, text: part.text, run: turn.run }} className="process-in mt-3" />
     ) : part.kind === "steer" ? (
-      <Said key={part.id} text={part.text} at={part.at} className="process-in mt-4" />
+      <Said key={part.id} text={part.text} at={part.at} event={part.id} run={turn.run} className="process-in mt-4" />
     ) : null,
   );
 }

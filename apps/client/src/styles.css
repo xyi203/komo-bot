@@ -396,6 +396,13 @@
 }
 
 /* 设置弹窗：居中出现（translate 居中，所以动画只动 opacity 与 scale/位移的增量） */
+/* 长按消息出来的表情和菜单 */
+@keyframes press-in {
+  from {
+    opacity: 0;
+    transform: scale(0.85);
+  }
+}
 @keyframes dialog-in {
   from {
     opacity: 0;

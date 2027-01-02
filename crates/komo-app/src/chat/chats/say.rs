@@ -7,7 +7,7 @@
 //! 说过什么，操作者回一句「发吧」才接得上。它是 write submission（不是输入）：**不启动 Run**；对话空闲时
 //! 立刻落，对话正忙（有 Run 在跑）时排进收件箱、在下一个 boundary 落（write 的通常规则）。
 //!
-//! `data`：`text`（界面上那句话）、`at`（落下的时刻，事件投影读它）、`source`（`intervention` / `cron` / `receipt`）、
+//! `data`：`text`（界面上那句话）、`at`（落下的时刻，事件投影读它）、`source`（`intervention` / `cron` / `receipt` / `reaction`…）、
 //! `key`（关联键，同时是请求键）与调用方给的别的关联字段（介入的 `handle`、定时任务 `job` / `firing`）。
 //! `model` 里的文字比 `text` 多一行只给模型看的附注（内部句柄、能答什么），界面不显示。
 //!
@@ -41,6 +41,8 @@ pub enum SaySource {
     Receipt,
     /// 只留给 bot 看的记录（用户自己在网页上做的改动、每日整理的结果）：对话里不画，也不推送。
     Quiet,
+    /// 用户给一条消息点了表情（[`super::react`]）：画在那条消息上，不推送，不算一句话。
+    Reaction,
 }
 
 impl SaySource {
@@ -50,6 +52,7 @@ impl SaySource {
             SaySource::Cron => "cron",
             SaySource::Receipt => "receipt",
             SaySource::Quiet => "quiet",
+            SaySource::Reaction => "reaction",
         }
     }
 }
@@ -79,6 +82,10 @@ pub enum Said {
 
 /// 给模型看的那条 user 消息：先说明这是 Komo 自己对操作者说的话，免得被当成操作者的发言。
 fn model_text(say: &Say) -> String {
+    // 表情是用户点的，不是 Komo 说的：`text` 只给界面认，给模型的整句在附注里。
+    if say.source == SaySource::Reaction {
+        return say.model_note.clone().unwrap_or_default();
+    }
     let mut text = format!(
         "（以下是你，Komo，刚才主动对操作者说的一句话，不是操作者说的。）\n{}",
         say.text
@@ -148,9 +155,11 @@ impl DurableCore {
                             return Err(DurableError::rejected("conversation 在受理时忙了"));
                         }
                     }
-                    let mut record = record;
-                    record.last_message_at = now;
-                    tx.put_session(record);
+                    if say.source != SaySource::Reaction {
+                        let mut record = record;
+                        record.last_message_at = now;
+                        tx.put_session(record);
+                    }
                     Ok(Ok(Said::Posted))
                 })
             })
@@ -165,7 +174,10 @@ impl DurableCore {
     /// 这句话是要操作者看的（停住的提问、定时结果）：发出纯业务通知，由注入的 `Notifier` 渲染。
     /// 后台发，失败不影响投递。
     async fn push_say(&self, session: &str, (source, text, key): (SaySource, String, String)) {
-        if matches!(source, SaySource::Quiet | SaySource::Receipt) {
+        if matches!(
+            source,
+            SaySource::Quiet | SaySource::Receipt | SaySource::Reaction
+        ) {
             return;
         }
         let Some(base) = self.base() else { return };
@@ -187,7 +199,7 @@ impl DurableCore {
                 origin,
                 chat_kind,
             },
-            SaySource::Quiet | SaySource::Receipt => return,
+            SaySource::Quiet | SaySource::Receipt | SaySource::Reaction => return,
         };
         base.notify(event);
     }

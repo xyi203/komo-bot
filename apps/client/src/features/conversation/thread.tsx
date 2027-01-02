@@ -4,7 +4,6 @@ import type { Delta } from "@komo/api";
 import { LiveMark } from "./inline-process";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
-import { isSilentReply } from "@/lib/silent-reply";
 import type { Turn, View } from "./model";
 import { AttachmentList, splitAttachments } from "./attachments";
 import { answeredQuestion, wakeHeaderOf } from "./events";
@@ -16,6 +15,8 @@ import { TurnView } from "./turn";
 import { TimeDivider } from "./bubble";
 import { timeDividers } from "./time-gap";
 import { Said } from "./said";
+import { ReactionsProvider } from "./message-tools";
+import { UserWords } from "./user-bubble";
 import { hasSomethingToShow, isForBotOnly } from "./visible";
 import { liveLayout, type KnownQueued } from "./queue";
 
@@ -35,7 +36,6 @@ export interface PendingSend {
  * 对话正文：按轮排下来，末尾是还没确认收到的待发气泡；后台在做的事（`background-work.tsx`）接在它后面。在跑的那一轮自己画过程与
  * Komo 标志（`turn.tsx`）；有 Run 在跑却还没折出那一轮时，末尾先放一个标志。整段只有一个活的加载指示；排队的输入
  * 不再各画一轮「排队中 + 标志」，本页发的在气泡下写一行灰字「排队中」，对不上气泡的合成一行「N 条在排队」（`queue.ts`）。
- * 回复下的悬停工具最后一条常显（没有 Run 在跑时）。
  */
 export function Thread({
   view,
@@ -62,28 +62,26 @@ export function Thread({
     () => all.filter((item) => (item.kind === "turn" ? hasSomethingToShow(item, isPrompt) : item.kind === "user" ? !isPrompt(item.text) : item.kind !== "note" && !isForBotOnly(item))),
     [all],
   );
-  // 最后一条 Komo 的话（一轮的回复或投进来的话）：它下面的工具常显
-  const lastSpoken = items.findLast((item) => (item.kind === "turn" && item.answer && !isSilentReply(item.answer.text)) || (item.kind === "reply" && item.source !== "receipt"));
   const layout = useMemo(() => liveLayout(view.items.filter((item): item is Turn => item.kind === "turn"), pending, busy, known), [view, pending, busy, known]);
   const times = useMemo(() => timeDividers(items.filter((item) => item.kind !== "turn" || !layout.hiddenRuns.has(item.run))), [items, layout]);
   const empty = !view.items.length && !pending.length && !view.runs.size;
   const row = (item: (typeof items)[number]) => {
     if (item.kind === "turn") {
       if (layout.hiddenRuns.has(item.run)) return null;
-      return <TurnView turn={item} delta={delta} always={item === lastSpoken && !busy} liveMark={item.run === layout.liveRun} />;
+      return <TurnView turn={item} delta={delta} liveMark={item.run === layout.liveRun} />;
     }
     if (item.kind === "user") {
-      return <Said text={item.text} at={item.at} className="mt-6 mb-2" />;
+      return <Said text={item.text} at={item.at} event={item.id} className="mt-6 mb-2" />;
     }
     if (item.kind === "reply") {
       if (item.source === "receipt") return <ReceiptLine text={item.text} />;
       const sent = sentMailOf(item.text);
-      return sent ? <SentMailLine sent={sent} /> : <ReplyView text={item.text} always={item === lastSpoken && !busy} intervention={item.intervention} item={item} />;
+      return sent ? <SentMailLine sent={sent} /> : <ReplyView event={item.id} text={item.text} intervention={item.intervention} item={item} />;
     }
     return null;
   };
   return (
-    <>
+    <ReactionsProvider value={view.reactions}>
       {/* 主对话还空着却走到这里，是有事在等你：下面就是那些卡片，不再写空状态 */}
       {empty && !isHome && (
         <div className="mx-auto mt-[30vh] max-w-130 text-center text-read leading-6">
@@ -107,7 +105,7 @@ export function Thread({
               <AttachmentList attachments={attachments} />
               {text.trim() && (
                 <div className={cn("bot-width rounded-[22px] user-bubble px-4 py-2.5 text-read leading-6 break-words whitespace-pre-wrap", p.state === "failed" && "outline outline-negative -outline-offset-1")}>
-                  {text}
+                  <UserWords text={text} />
                 </div>
               )}
             </div>
@@ -135,7 +133,9 @@ export function Thread({
           <div key={`queued-${q.run}`} className="mt-6 mb-2 flex flex-col items-end gap-1">
             <AttachmentList attachments={attachments} />
             {text.trim() && (
-              <div className="bot-width rounded-[22px] user-bubble px-4 py-2.5 text-read leading-6 break-words whitespace-pre-wrap">{text}</div>
+              <div className="bot-width rounded-[22px] user-bubble px-4 py-2.5 text-read leading-6 break-words whitespace-pre-wrap">
+                <UserWords text={text} />
+              </div>
             )}
             {!!q.images && !attachments.length && <span className="text-small text-muted">{m.thread_queued_images({ count: q.images })}</span>}
             <span role="status" className="text-small text-muted">
@@ -149,6 +149,6 @@ export function Thread({
           {layout.queuedPending.size + layout.queuedTexts.length > 0 ? m.thread_queued_more({ count: layout.unknownQueued }) : m.thread_queued_count({ count: layout.unknownQueued })}
         </p>
       )}
-    </>
+    </ReactionsProvider>
   );
 }

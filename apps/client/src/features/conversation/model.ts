@@ -1,3 +1,4 @@
+import { applyReaction, parseReaction, type Reactions } from "./reactions.ts";
 import type { NestedCallView } from "@komo/protocol";
 import type { WireEvent } from "@komo/protocol";
 import type { ReplyCard, ReplyFrom, ReplyKind, ReplyReceipt } from "@komo/protocol";
@@ -47,7 +48,7 @@ export interface Turn {
   kind: "turn";
   id: string;
   run: string;
-  users: { text: string; at: string }[];
+  users: { id: string; text: string; at: string }[];
   process: ProcessItem[];
   answer: { id: string; text: string; at: string } | null;
   start: string;
@@ -78,6 +79,8 @@ export type Item =
 
 export interface View {
   items: Item[];
+  /** 点在消息上的表情。 */
+  reactions: Reactions;
   turns: Map<string, Turn>;
   calls: Map<string, Call>;
   /** 还没进终态的 Run。 */
@@ -88,6 +91,7 @@ export interface View {
 export function foldEvents(events: readonly WireEvent[], liveNested?: Readonly<Record<string, NestedCallView[]>>): View {
   const view: View = {
     items: [],
+    reactions: new Map(),
     turns: new Map(),
     calls: new Map(),
     runs: new Map(),
@@ -130,7 +134,7 @@ function apply(view: View, event: WireEvent): void {
     case "message.user": {
       const { text = "" } = payload<{ text: string }>(event);
       if (turn && turn.status === "running" && turn.users.length) turn.process.push({ kind: "steer", id: event.event_id, text, at: event.at });
-      else if (turn) turn.users.push({ text, at: event.at });
+      else if (turn) turn.users.push({ id: event.event_id, text, at: event.at });
       else view.items.push({ kind: "user", id: event.event_id, text, at: event.at });
       break;
     }
@@ -147,6 +151,11 @@ function apply(view: View, event: WireEvent): void {
         card?: ReplyCard;
       }>(event);
       if (!text.trim()) break;
+      const reaction = parseReaction(text);
+      if (reaction) {
+        applyReaction(view.reactions, reaction);
+        break;
+      }
       // 挂在某一轮下的（额度用完的说明）按时间排进这一轮的过程，恢复后的回答在它下面
       if (turn) turn.process.push({ kind: "text", id: event.event_id, text });
       else view.items.push({ kind: "reply", id: event.event_id, text, at: event.at, source, intervention, reply, from, receipt, card });
@@ -224,7 +233,7 @@ function apply(view: View, event: WireEvent): void {
       // 插话：这条排队的输入被正在跑的那一轮并了进去，话挪到宿主那一轮的过程里
       const host = view.turns.get(payload<RunPayload>(event).into ?? "");
       if (turn && host) {
-        for (const user of turn.users) host.process.push({ kind: "steer", id: `${turn.id}-${user.at}`, text: user.text, at: user.at });
+        for (const user of turn.users) host.process.push({ kind: "steer", id: user.id, text: user.text, at: user.at });
         view.items.splice(view.items.indexOf(turn), 1);
         view.turns.delete(turn.run);
       }

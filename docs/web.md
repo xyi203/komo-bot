@@ -107,7 +107,7 @@ Komo 的主要入口，电脑和手机用同一个网页（`docs/clients.md`）�
 
 > **2026-12-26 起**：对话里不再画过程行、带上的记忆、改动卡片和「看过程」，见 §2。过程面板保留，只从「⋯ › 执行步骤」和「排查问题」进。
 
-> 新版：`apps/client/src/features/conversation/`（`model.ts` 事件 fold、`process.ts` 过程分组、`turn.tsx` 一轮、`tools.tsx` 回复下的悬停工具、`recall.tsx` 带上的记忆、`steps.tsx` 过程行、`inline-process.tsx` 回复里的过程与在跑时的标志、`thread.tsx` 正文、`reply.tsx` 投进来的话与答复按钮）、`features/process/process-panel.tsx`（过程面板）、`features/trace/`（轨迹）、`features/changes/`（改动卡片与对比）；数据 hook 在 `packages/api/src/queries.ts` 的 `useSessionEvents`、`useSessionChanges`；对话页 `features/session/session-page.tsx`。
+> 新版：`apps/client/src/features/conversation/`（`model.ts` 事件 fold、`process.ts` 过程分组、`turn.tsx` 一轮、`message-tools.tsx` / `message-press.tsx` 消息上的工具、`recall.tsx` 带上的记忆、`steps.tsx` 过程行、`inline-process.tsx` 回复里的过程与在跑时的标志、`thread.tsx` 正文、`reply.tsx` 投进来的话与答复按钮）、`features/process/process-panel.tsx`（过程面板）、`features/trace/`（轨迹）、`features/changes/`（改动卡片与对比）；数据 hook 在 `packages/api/src/queries.ts` 的 `useSessionEvents`、`useSessionChanges`；对话页 `features/session/session-page.tsx`。
 
 **首屏取数**（2026-12-11）：正文先取尾部 `GET /v1/sessions/{id}/events?last=100&lean=true`（最新约 100 条，Gateway 往前补到窗口里每条 Run 的第一条，一轮不切开；往上滚时每页 300 条），从它的 `next` 接 SSE。前面还有（页上 `older: true`）时正文顶上一行「正在取更早的对话…」，滚到离它一屏以内就按 `before=<最早一条的 seq>` 再补一页，补完原地不动（记下离底部的距离再放回去）；没取到写原因与重试。原先从头每页 500 条、页与页串行，长主对话要 6 个来回、3 MB。「已花」是整段的和：没取的那部分由页上的 `older_cost_usd` 给。不认 `last` 的老 Gateway 回的是从头的一页（没有 `older`），网页照旧往后翻完。Gateway 对 16 KiB 以上的页 gzip，`lean` 下推理块只留 `type`、`summary`、`thinking`。各轮下的回执（`/receipts`）与主对话末尾的建议（`/suggestions`）在对话页挂上时就预取，不排在正文之后；`/v1/bots`（启动时预取）、`/activity`、`/receipts`、`/suggestions` 带几秒的 `staleTime`，多处订阅不再各取一次。
 
@@ -127,11 +127,17 @@ Komo 的主要入口，电脑和手机用同一个网页（`docs/clients.md`）�
 
 **对话页**：左上角是名字（主对话"Komo"，支线是它的标题；2026-11-19 去掉了上面的圆形 Komo 头像；同日照 Claude 桌面端从顶上居中的圆角框改成左上角不加框的文字，支线的名字后跟下拉箭头、就是对话菜单，右上角的「…」随之去掉；窄屏让到返回按钮右边），与右上角按钮同高，浮在正文上面、不占高度，正文顶上留出位置并叠一段白到透明的渐隐；没有顶栏，也就没有标题编辑、对话 / 轨迹切换、改动按钮、分叉、右栏开关。右上角是一个侧栏开关：点它直接打开执行记录（过程面板），落在最近在跑或有步骤的那一轮，开着时点它关掉；还没说过话时置灰，悬停写原因（2026-12-24 起；原来先弹一个三选一的入口页，已删）。步骤、改动、轨迹在面板自己的标签里；这一轮没改文件时，改动标签给一个按钮跳到最近改过文件的那一轮。桌面壳里开关左边另有一个浏览器按钮，开关内置浏览器那一列。正文只有话：用户的话与 Komo 的回复，过程不在正文里。
 
-**回复下的悬停工具**（2b-2，P1，`tools.tsx`）：每条 Komo 回复（一轮的最终回答、投进对话的话）下面一行小工具，平时隐藏，悬停或键盘聚焦这条回复时出现（没有悬停的设备一直显示），最后一条回复常显（对话里有 Run 在跑时它也收起）：
-- 复制（图标按钮，复制回复正文）。
+**消息上的工具**（2027-01-02 改，照 Grok Bot）：对话里 bot 说完的每一条和用户说的每一条都有，电脑与手机是两套样子，做的事一样：
+- 电脑（`message-tools.tsx`）：悬停或键盘聚焦气泡时，在气泡外侧出现点表情、回复、「⋯」（复制、复制运行编号、朗读）；bot 的在右，用户的在左。
+- 手机（`message-press.tsx`，窄屏且是触屏）：按住 400ms，震一下（`lib/haptic.ts`：iPhone 走 App 壳的 `komoHaptic`，在 Safari 里打开不震；安卓是 `navigator.vibrate`），虚化后面，上面一排表情（可展开更多），下面菜单：回复、复制、选择文字、朗读、复制运行编号。气泡上因此不能直接选字。
+- **表情**：`POST /v1/sessions/{id}/reactions`，落一条不起 Run 的记录（`SaySource::Reaction`），不推送、不算最后一句话；事件是 `line.reply`，首行 `[表情 👍 · evt-12]` / `[收回表情 👍 · evt-12]`，`model.ts` 折到那条消息上（`reactions.ts`）。**不会叫醒 bot**，它下一轮才读到。
+- **回复**：只在网页里，发出去是话前面加一行 Markdown 引用（最多 200 字，`quote.ts`），气泡里再拆开画。对话列表的最后一句话不带引用。
+- **朗读**：浏览器自带的语音（`speech.ts`），再点就停。
+
+回复下面原来的一行：
 - 「看过程」：打开右侧的过程面板（见下）并定位到这一轮。一轮没有过程（只有一句回复，没有思考、调用、召回，也没有改动）时不显示；投进对话的话没有这一项。
 - 「用上了 N 条记忆」：N 是这一轮最近一次 `memory.injected` 带上的条数，N = 0 不显示；点它在这一行下面展开那几条（约定实心点、参考空心圈，内容取自记忆索引；外部提供方的条目不在索引里，用注入时记下的正文并标出来源），再点收起。过程面板的"步骤"里也有一行同样的召回。
-- 用户的话仍是靠右的灰色气泡，下面时间与复制。
+- 用户的话仍是靠右的气泡。
 - 失败 / 取消在该轮回复的位置写一句（"本轮运行失败：原因" / "任务已停止"），不会整块消失；`context.compacted` 是轮之间的一行说明，只有 `outcome: compacted`（真换成了摘要）才画，`decayed` 与 `skipped` 不画。
 - 流式：`assistant_delta` 的 `text` 拼到这一轮的回答位置，`thinking`（2026-11-18 起，同一轮推理摘要的增量）拼成回复里一个限高、顶上渐隐、边来边往上滚的思考框（`inline-process.tsx` 的 `LiveThinking`，标题「正在思考」扫光，正文开始流出来时变成「思考过」并收起）；`message.assistant` 到了再换成正式回复和过程里的一行。思考流不流取决于上游（2026-11-18 经 magpie 实测）：正文在 Responses、Chat Completions、Messages 三种接口上都是真流式；GPT 的推理摘要按段落分几次到；Claude 的思考是整块一次到（magpie 原样转发，它没有攒）。短回答看起来像一下子到，只是因为本来就短。
 - 这一轮写了文件时，回复下面仍有一张改动卡片（只改一个文件写"已编辑 文件名 +a −d"，多个先列 4 行，见下"改动"），点一行打开过程面板的"改动"标签并展开这个文件。
@@ -150,7 +156,7 @@ Komo 的主要入口，电脑和手机用同一个网页（`docs/clients.md`）�
   - **轨迹**：整段对话的轨迹（`TraceView` 的 `compact` 模式：单列，token 三列收起，选中记录的详情挪到记录表上面成一块），打开时滚到这一轮的轮头。
 - 步骤里一次调用点开的卡片下的"查看"，切到轨迹标签、选中这条、详情开在概述（`inspect`）。
 
-**投进对话的话（`line.reply`）**：停住的运行的提问、定时的结果由服务端作为一条 `LineReply` 事件送来（不挂 Run，负载只有 `text`、`origin`、`task`）。`foldEvents` 把它排成一项 `reply`，画成一条普通的 Komo 消息：Markdown 正文，下面一行悬停工具，只有复制（最后一条常显，其余悬停才出），按事件顺序夹在轮之间。
+**投进对话的话（`line.reply`）**：停住的运行的提问、定时的结果由服务端作为一条 `LineReply` 事件送来（不挂 Run，负载只有 `text`、`origin`、`task`）。`foldEvents` 把它排成一项 `reply`，画成一条普通的 Komo 消息：Markdown 正文，工具和别的消息一样，按事件顺序夹在轮之间。
 - **答复按钮**：对话页取 `GET /v1/interventions`（半分钟一次，对话的事件流有 Run 事件时也重取），按服务端的归属规则（对话自己停住的就是自己；任务会话沿 `home` 往上找；定时触发等回落主对话，`features/session/interventions.ts`）挑出指向这段对话、还没答复的介入，在最后一条投进来的话下面各给一排小按钮：按它的 `verdicts` 显示，第一个是深色主按钮，文案是自然的中文（批准 / 拒绝 / 放弃 / 处理好了，重新看 / 已经做了 / 确实没做），点了 `POST /v1/interventions/{handle}/answer`，成功后弹出 Gateway 回的那句话并重取清单与对话列。"放弃"点一次先变成"确定放弃"。已答复的下次取清单就没了，按钮随之消失；取不到清单时不显示。
 - **已知缺口**：事件里的那句话不带介入的句柄（`LineReply` 没有 `source` / `handle`），所以按钮是按"指向这段对话"挂在最后一句话下面，同时有几条在等时每条前面写出它的问题；若最后一句其实是别的话（比如较新的定时结果），按钮仍在它下面。要一一对应，需要服务端把 `handle` 带进 `line.reply` 的负载。
 

@@ -7,7 +7,7 @@ const turn = (run: string, status: Turn["status"], users = 0): Turn => ({
   kind: "turn",
   id: "t-" + run,
   run,
-  users: Array.from({ length: users }, () => ({ text: "hi", at: "" })),
+  users: Array.from({ length: users }, () => ({ id: "u", text: "hi", at: "" })),
   process: [],
   answer: null,
   start: "",

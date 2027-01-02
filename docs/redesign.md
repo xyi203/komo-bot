@@ -127,7 +127,7 @@
 - [x] 做法记录（2026-11-14，对话的服务端；代码在 `komo-gateway/src/service/durable/chats/`）：
   - **投一句话**（`say::say_in`，不起 Run）：复用 Router 时代的展示 entry `main.reply`（事件流里仍是 `LineReply`，不挂 Run），区别是这次带 `model`——
     一条 user 消息，前面一行说明"这是你（Komo）刚才对操作者说的，不是操作者说的"，后面可接只给模型看的附注（介入的 handle、可答的结论）；`data` 带
-    `text`（界面上那句，不含附注）、`at`、`source`（`intervention` / `cron`）、`key` 与关联字段（介入的 `handle` / `interventionKind` / `session`，
+    `text`（界面上那句，不含附注）、`at`、`source`（`intervention` / `cron` / `receipt` / `quiet` / `reaction`）、`key` 与关联字段（介入的 `handle` / `interventionKind` / `session`，
     定时的 `job` / `firing` / `run`）。它是 write submission：对话空闲时立刻落，对话正忙时排进收件箱、下一个 boundary 落（write 的通常规则，不打断 Run）。
     选 user 角色而不是 assistant：boundary 落在工具往返中间时 assistant 消息会打乱调用与结果的配对；没有用宿主附加（`komoOrigin`）标记，因为压缩会跳过它，
     定时结果的正文就丢了。

@@ -55,6 +55,18 @@ pub fn preview(text: &str) -> String {
     cut
 }
 
+/// 回复某一句时，话前面有一行引用（网页 `quote.ts`）：不是这次说的，去掉。
+fn without_quote(text: &str) -> &str {
+    match text.split_once("\n\n") {
+        Some((quote, said))
+            if quote.starts_with("> ") && !quote.contains('\n') && !said.trim().is_empty() =>
+        {
+            said
+        }
+        _ => text,
+    }
+}
+
 /// 一条 entry 里"用户或 Komo 说的话"；不是话（工具、系统、触发器的输入、`!` 命令）是 `None`。
 fn words(entry: &EntryRecord) -> Option<String> {
     let kind = entry.kind.as_str();
@@ -62,8 +74,12 @@ fn words(entry: &EntryRecord) -> Option<String> {
         return entry
             .data
             .as_ref()
-            // 用户自己改动的记录，对话里不画，也不算一句话。
-            .filter(|data| data["source"] != SaySource::Quiet.as_str())?
+            // 用户自己改动的记录、点的表情，都不算一句话。
+            .filter(|data| {
+                ![SaySource::Quiet, SaySource::Reaction]
+                    .iter()
+                    .any(|source| data["source"] == source.as_str())
+            })?
             .get("text")?
             .as_str()
             .map(str::to_owned)
@@ -120,7 +136,8 @@ fn words(entry: &EntryRecord) -> Option<String> {
     {
         text.truncate(at);
     }
-    (!text.trim().is_empty()).then_some(text)
+    let text = without_quote(&text);
+    (!text.trim().is_empty()).then(|| text.to_owned())
 }
 
 impl DurableCore {
@@ -352,6 +369,22 @@ impl DurableCore {
                 Some(next) => cursor = Some(next),
                 None => return Ok(found),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::without_quote;
+
+    #[test]
+    fn the_quote_in_front_of_a_reply_is_not_what_was_said() {
+        assert_eq!(
+            without_quote("> 建好了\n\n改成 10 点\n\n谢谢"),
+            "改成 10 点\n\n谢谢"
+        );
+        for plain in ["在吗", "> 只有引用", "> 两行\n> 引用\n\n自己写的"] {
+            assert_eq!(without_quote(plain), plain);
         }
     }
 }

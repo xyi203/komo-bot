@@ -32,6 +32,23 @@ pub struct NameSessionRequest {
     pub name: String,
 }
 
+/// `POST /v1/sessions/{id}/reactions`：给一条消息点表情，或收回。bot 下一轮读得到，不会因此被叫醒。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ReactRequest {
+    /// 同一个键只记一次。
+    pub request_key: String,
+    /// 那条消息的事件 ID（`evt-…`）。
+    pub event: String,
+    pub emoji: String,
+    /// `false` = 收回。
+    pub on: bool,
+    /// 点的是用户自己说的话，不是 bot 说的。
+    pub mine: bool,
+    /// 那条消息的开头，给 bot 认是哪一句。
+    pub quote: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

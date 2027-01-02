@@ -2,6 +2,8 @@ import { useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent,
 import { Icon } from "@/components/icon";
 import { ImageZoom } from "@/components/image-zoom";
 import { Spinner } from "@/components/spinner";
+import { IconButton } from "@/components/ui/icon-button";
+import { setQuote, useQuote, withQuote } from "@/features/conversation/quote";
 import { useNarrow } from "@/lib/hooks";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -61,6 +63,8 @@ export function Composer({
     el.style.height = `${el.scrollHeight}px`;
     setWraps(el.scrollHeight > ONE_LINE);
   }, []);
+  // 点了某条消息的「回复」：框顶上挂着引用
+  const quote = useQuote(sessionId);
   const narrow = useNarrow();
   const [focused, setFocused] = useState(false);
   const [wraps, setWraps] = useState(false);
@@ -104,9 +108,11 @@ export function Composer({
     if (disabled || (!text.trim() && drafts.length === 0)) return;
     if (drafts.some((d) => d.state === "uploading")) return showToast(m.composer_attach_wait());
     if (drafts.some((d) => d.state === "failed")) return showToast(m.composer_attach_blocked());
-    // 说明在前、用户的话在后
-    const body = [...drafts.map((d) => d.note ?? ""), text.trim() ? text : ""].filter(Boolean).join("\n");
-    onSend(body, { attached: drafts.length > 0 });
+    // 说明在前、用户的话在后；引用的那句拼在话前面
+    const words = quote && text.trim() ? withQuote(quote, text) : text.trim() ? text : "";
+    const body = [...drafts.map((d) => d.note ?? ""), words].filter(Boolean).join("\n");
+    onSend(body, { attached: drafts.length > 0 || !!quote });
+    setQuote(sessionId, null);
     setText("");
     clear();
     if (area.current) area.current.style.height = "auto";
@@ -149,6 +155,13 @@ export function Composer({
           disabled ? "bg-raised" : "bg-float",
         )}
       >
+        {quote && (
+          <div className="mb-1 flex items-center gap-2 rounded-inner bg-raised py-1 pr-1 pl-3 text-label text-muted">
+            <Icon name="reply" className="size-3.5" />
+            <span className="min-w-0 flex-1 truncate">{quote}</span>
+            <IconButton name="x" size="sm" label={m.composer_quote_remove()} onClick={() => setQuote(sessionId, null)} />
+          </div>
+        )}
         {drafts.length > 0 && <DraftList drafts={drafts} onRemove={remove} />}
         <div
           className={cn("grid grid-cols-[auto_minmax(0,1fr)_auto] items-center", !expanded && !narrow && "gap-x-1")}

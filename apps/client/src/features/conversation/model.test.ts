@@ -27,3 +27,17 @@ test("卡片处理完的那一行带着 source = receipt", () => {
   const item = view.items[0];
   assert.equal(item?.kind === "reply" && item.source, "receipt");
 });
+
+test("表情记在它点的那条消息上，收回就去掉，不占一条消息", () => {
+  const view = foldEvents([
+    event("evt-1", "message.user", { text: "q" }, "r"),
+    event("evt-2", "message.assistant", { text: "答案" }, "r"),
+    event("evt-3", "line.reply", { text: "[表情 👍 · evt-2]" }),
+    event("evt-4", "line.reply", { text: "[表情 ❤️ · evt-2]" }),
+    event("evt-5", "line.reply", { text: "[收回表情 👍 · evt-2]" }),
+    event("evt-6", "line.reply", { text: "[表情 😂 · evt-1]" }),
+  ] as unknown as Events);
+  assert.equal(view.items.length, 1);
+  assert.deepEqual([...view.reactions], [["evt-2", ["❤️"]], ["evt-1", ["😂"]]]);
+  assert.equal(view.turns.get("r")?.users[0]?.id, "evt-1");
+});

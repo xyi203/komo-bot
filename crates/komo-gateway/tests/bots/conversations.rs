@@ -2,8 +2,9 @@
 //! 内置模板、空对话的开场白。
 
 use komo_gateway::service::test_support::harness::{
-    DEFAULT_BOT_ID, FakeLlm, GatewayBuilder, TestGateway, config_toml,
+    DEFAULT_BOT_ID, FakeLlm, GatewayBuilder, Home, TestGateway, config_toml,
 };
+use komo_kernel::events::EventPayload;
 use serde_json::{Value, json};
 
 async fn start_with(llm: std::sync::Arc<FakeLlm>) -> TestGateway {
@@ -203,4 +204,66 @@ async fn the_greeting_follows_soul_and_is_asked_once_per_version() {
 
     let (status, _) = gateway.get_json("/v1/bots/nope-nope/greeting").await;
     assert_eq!(status, 404);
+}
+
+/// 点表情：不起 Run、不算一句话，网页从事件里认得出；bot 下一轮读到是谁点的、点在哪句上。收回再记一条。
+#[tokio::test]
+async fn a_reaction_is_kept_on_the_message_and_read_by_the_bot_next_turn() {
+    let llm = FakeLlm::finisher("好");
+    let home = Home::with_config(&config_toml(""));
+    let gateway = home.start(llm.clone()).await;
+    let session = gateway.open_session().await;
+    let run = gateway.submit(&session, "r-1", "在吗").await.run;
+    gateway.wait_terminal(&run).await;
+    let answer = (gateway.events(&session).await.iter())
+        .find(|event| matches!(event.payload, EventPayload::MessageAssistant(_)))
+        .expect("回答")
+        .event_id
+        .to_string();
+    let (_, before) = gateway.get_json("/v1/chats").await;
+    let path = format!("/v1/sessions/{session}/reactions");
+    let react = |key: &str, event: &str, emoji: &str, on: bool| json!({"request_key": key, "event": event, "emoji": emoji, "on": on, "mine": false, "quote": "好\n的"});
+    for (event, emoji) in [
+        (answer.as_str(), "ok"),
+        (answer.as_str(), ""),
+        ("nope", "👍"),
+    ] {
+        let (status, body) = gateway
+            .post_json(&path, react("bad", event, emoji, true))
+            .await;
+        assert_eq!(status, 400, "{body}");
+    }
+    // 同一个键再来一次不重复记
+    for (key, on) in [("k1", true), ("k1", true), ("k2", false), ("k3", true)] {
+        let (status, body) = gateway.post(&path, react(key, &answer, "👍", on)).await;
+        assert_eq!(status, 204, "{body}");
+    }
+    let lines: Vec<String> = (gateway.events(&session).await.into_iter())
+        .filter_map(|event| match event.payload {
+            EventPayload::LineReply(line) => Some(line.text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            format!("[表情 👍 · {answer}]"),
+            format!("[收回表情 👍 · {answer}]"),
+            format!("[表情 👍 · {answer}]"),
+        ]
+    );
+    let (_, after) = gateway.get_json("/v1/chats").await;
+    assert_eq!(after, before, "不算一句话，也不在跑");
+    assert_eq!(llm.requests.lock().unwrap().len(), 1, "不叫醒 bot");
+
+    let run = gateway.submit(&session, "r-2", "再来").await.run;
+    gateway.wait_terminal(&run).await;
+    let sent = format!("{:?}", llm.requests.lock().unwrap()[1]);
+    assert!(sent.contains("用户给你说的「好 的」点了 👍"), "{sent}");
+    assert!(
+        sent.contains("用户收回了给你说的「好 的」点的 👍"),
+        "{sent}"
+    );
+    assert!(!sent.contains("[表情"), "{sent}");
+    gateway.stop().await;
 }

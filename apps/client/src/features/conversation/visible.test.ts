@@ -6,7 +6,7 @@ import { hasSomethingToShow, isForBotOnly } from "./visible.ts";
 const isPrompt = (text: string) => text.startsWith("[唤醒");
 const at = "2026-12-26T09:00:00Z";
 const turn = (user: string, answer: string, rest: Partial<Turn> = {}): Turn => ({
-  kind: "turn", id: "r", run: "r", users: [{ text: user, at }], process: [{ kind: "think", id: "t", text: "想一下" }],
+  kind: "turn", id: "r", run: "r", users: [{ id: "u", text: user, at }], process: [{ kind: "think", id: "t", text: "想一下" }],
   answer: answer ? { id: "a", text: answer, at } : null, start: at, end: at, status: "done", ...rest,
 });
 

@@ -39,11 +39,11 @@ use super::{
     McpServersResponse, MemoryMigrateRequest, MemoryMigrateResponse, MemoryRecallHit,
     MemoryRecallRequest, MemoryRecallResponse, ModelsResponse, NameSessionRequest,
     ProviderMemoryList, ProviderMemoryQuery, ProviderModelsRequest, ProviderModelsResponse,
-    ProviderUpsertRequest, PurgeBlocked, PurgeSessionResponse, QueuedInputs, SessionChanges,
-    SessionLifecycleResponse, SessionListResponse, SessionModel, SetSessionModelRequest,
-    SettingRequest, SkillsResponse, SseFrame, SubmitRunRequest, SubmitRunResponse,
-    SuggestionActReply, SuggestionListResponse, TaskListResponse, ToolPermissionRequest,
-    UploadAttachmentResponse,
+    ProviderUpsertRequest, PurgeBlocked, PurgeSessionResponse, QueuedInputs, ReactRequest,
+    SessionChanges, SessionLifecycleResponse, SessionListResponse, SessionModel,
+    SetSessionModelRequest, SettingRequest, SkillsResponse, SseFrame, SubmitRunRequest,
+    SubmitRunResponse, SuggestionActReply, SuggestionListResponse, TaskListResponse,
+    ToolPermissionRequest, UploadAttachmentResponse,
 };
 use super::{
     BotActivity, BotCreateRequest, BotDetail, BotListResponse, BotMemoryEdit,
@@ -98,6 +98,7 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(CreateSessionRequest::export_all(&cfg))?;
     each(ForkSessionResponse::export_all(&cfg))?;
     each(NameSessionRequest::export_all(&cfg))?;
+    each(ReactRequest::export_all(&cfg))?;
     each(DeleteSessionRequest::export_all(&cfg))?;
     each(ArchiveSessionRequest::export_all(&cfg))?;
     each(SessionLifecycleResponse::export_all(&cfg))?;

@@ -1,4 +1,4 @@
-import type { ArchiveSessionRequest, BotGreeting, ChatListResponse, SessionLifecycleResponse, SessionSummary } from "@komo/protocol";
+import type { ArchiveSessionRequest, BotGreeting, ChatListResponse, ReactRequest, SessionLifecycleResponse, SessionSummary } from "@komo/protocol";
 import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { isApiError } from "./errors";
 import { globalLive } from "./global-stream";
@@ -38,6 +38,8 @@ export const archiveSession = (session: string, stop = false) =>
 export const removeSession = (session: string) => post<SessionLifecycleResponse>(`/v1/sessions/${enc(session)}/remove`, {});
 /** 取消归档（`POST /v1/sessions/{id}/restore`）：归档或删除了的回到活着的。 */
 export const restoreSession = (session: string) => post<SessionLifecycleResponse>(`/v1/sessions/${enc(session)}/restore`, {});
+/** 给一条消息点表情或收回（`POST /v1/sessions/{id}/reactions`）：bot 下一轮读得到，不叫醒它。 */
+export const reactToMessage = (session: string, body: ReactRequest) => post<unknown>(`/v1/sessions/${enc(session)}/reactions`, body);
 /** 在跑、不能直接归档（409）：界面改问「停下并归档」。 */
 export const isStillRunning = (error: unknown) => isApiError(error) && error.status === 409;
 export const fetchBotGreeting = (bot: string) => get<BotGreeting>(`/v1/bots/${enc(bot)}/greeting`);

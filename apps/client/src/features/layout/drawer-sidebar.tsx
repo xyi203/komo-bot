@@ -6,6 +6,7 @@ import { Icon } from "@/components/icon";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { IconButton } from "@/components/ui/icon-button";
 import { BotAvatar } from "@/features/bots/bot-avatar";
+import { BotName } from "@/features/bots/bot-name";
 import { needsOwner, statusLabel } from "@/features/bots/model";
 import { NewBotDialog } from "@/features/bots/new-bot-dialog";
 import { openPalette } from "@/features/palette/store";
@@ -100,7 +101,7 @@ function BotRowLink({ bot, current }: { bot: BotRow; current: boolean }) {
           <BotAvatar bot={bot} className="size-8" />
           <StatusDot bot={bot} className={cn("absolute -right-0.5 -bottom-0.5", current ? "shadow-[0_0_0_2.5px_var(--color-active)]" : "shadow-[0_0_0_2.5px_var(--color-under)]")} />
         </span>
-        <span className="truncate text-[17px] leading-6">{bot.name}</span>
+        <BotName bot={bot} className="text-[17px] leading-6" />
       </Link>
     </BotMenu>
   );

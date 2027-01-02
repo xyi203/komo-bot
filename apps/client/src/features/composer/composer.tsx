@@ -177,7 +177,7 @@ export function Composer({
             <Icon name="plus" />
           </button>
           <label className="sr-only" htmlFor="composer-input">
-            {m.composer_label()}
+            {to ? m.composer_talk_to({ name: to }) : m.chat_message()}
           </label>
           <textarea
             id="composer-input"

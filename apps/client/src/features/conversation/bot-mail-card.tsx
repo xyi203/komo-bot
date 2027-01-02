@@ -1,5 +1,6 @@
 import { isBotNamed, useBots } from "@komo/api";
 import { BotAvatar } from "@/features/bots/bot-avatar";
+import { BotName } from "@/features/bots/bot-name";
 import { mailKindLabel, oneLine, type BotMail, type SentMail } from "@/features/bots/mail";
 import { Pill } from "@/features/items/parts";
 import { cn } from "@/lib/utils";
@@ -15,7 +16,7 @@ export function BotMailCard({ mail, className }: { mail: BotMail; className?: st
     <div className={cn("mb-3.5 min-w-0 rounded-[22px] bot-bubble px-4 py-3", className)}>
       <div className="flex min-w-0 items-center gap-2.5">
         <BotAvatar bot={bot ?? { name: mail.from }} />
-        <span className="min-w-0 truncate text-label font-semibold">{bot?.name ?? mail.from}</span>
+        <BotName bot={bot ?? { name: mail.from, default: false }} className="text-label font-semibold" />
         <Pill tone="off">{mailKindLabel(mail.kind)}</Pill>
         <span className="num ml-auto shrink-0 text-small text-faint">{mail.id}</span>
       </div>

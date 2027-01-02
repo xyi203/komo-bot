@@ -453,11 +453,9 @@ pub enum ResolveBotError {
 pub const DEFAULT_BOT_NAME: &str = "Komo Bot";
 
 impl AgentConfig {
-    /// 给人看、也给 bot 自己认的名字：默认 bot 还是占位名（`assistant`、`komo`）时是 [`DEFAULT_BOT_NAME`]。
+    /// 给人看、也给 bot 自己认的名字：填什么就是什么；只有默认 bot 还留着旧版写的占位名 `assistant` 时是 [`DEFAULT_BOT_NAME`]。
     pub fn display_name<'a>(&self, profile: &'a AgentProfile) -> &'a str {
-        let unnamed = ["assistant", "komo"]
-            .iter()
-            .any(|name| profile.name.trim().eq_ignore_ascii_case(name));
+        let unnamed = profile.name.trim().eq_ignore_ascii_case("assistant");
         if unnamed && profile.id == self.default_bot {
             DEFAULT_BOT_NAME
         } else {
@@ -670,17 +668,17 @@ mod tests {
                 })
                 .into(),
         };
-        for placeholder in ["assistant", "Komo"] {
-            let config = config(placeholder);
-            assert_eq!(
-                config.display_name(config.default_profile()),
-                DEFAULT_BOT_NAME
-            );
-            assert_eq!(config.display_name(&config.agents["2"]), "assistant");
-            assert_eq!(config.resolve_ref(DEFAULT_BOT_NAME).unwrap().id, "1");
+        let unnamed = config("assistant");
+        assert_eq!(
+            unnamed.display_name(unnamed.default_profile()),
+            DEFAULT_BOT_NAME
+        );
+        assert_eq!(unnamed.display_name(&unnamed.agents["2"]), "assistant");
+        assert_eq!(unnamed.resolve_ref(DEFAULT_BOT_NAME).unwrap().id, "1");
+        for name in ["Komo", "小管家"] {
+            let named = config(name);
+            assert_eq!(named.display_name(named.default_profile()), name);
         }
-        let named = config("小管家");
-        assert_eq!(named.display_name(named.default_profile()), "小管家");
     }
 
     #[test]

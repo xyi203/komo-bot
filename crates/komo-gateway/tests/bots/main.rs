@@ -237,10 +237,18 @@ async fn a_rename_reaches_a_running_conversation_without_touching_its_system_pro
     assert_eq!(prompt(1), prompt(0), "系统提示不换");
     assert_eq!(ask("name-3").await.len(), 1, "同一个名字不再补");
 
-    rename("assistant").await;
+    rename("Komo").await;
     let told = ask("name-4").await;
-    assert_eq!(told.len(), 2, "改回去也要说：{told:?}");
-    assert!(told[1].contains("你现在叫 Komo Bot"), "{told:?}");
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(
+        told[1].contains("你现在叫 Komo。"),
+        "填什么就叫什么：{told:?}"
+    );
+
+    rename("assistant").await;
+    let told = ask("name-5").await;
+    assert_eq!(told.len(), 3, "改回去也要说：{told:?}");
+    assert!(told[2].contains("你现在叫 Komo Bot"), "{told:?}");
     gateway.stop().await;
 }
 

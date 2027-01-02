@@ -1663,7 +1663,12 @@ async fn revised_from_tracks_earliest_change_when_context_entries_and_decay_both
                     .id;
                 ContextEdit::replace(
                     target,
-                    vec![Message::tool_result("c2", "rg", "rewritten c2", request.now)],
+                    vec![Message::tool_result(
+                        "c2",
+                        "rg",
+                        "rewritten c2",
+                        request.now,
+                    )],
                 )
             };
             let mut draft = EntryDraft::new("test.memory-edit");
@@ -1690,7 +1695,6 @@ async fn revised_from_tracks_earliest_change_when_context_entries_and_decay_both
     // Case A: context_entries 改写下标 1（早于 decay 的下标 3）→ revised_from = Some(1)
     // Case B: context_entries 改写下标 6（晚于 decay 的下标 3）→ revised_from = Some(3)
     for (edit_user, expected) in [(true, Some(1)), (false, Some(3))] {
-
         let world = World::new();
         world.hooks.set_projection(ProjectionContext {
             model_result_bytes: DEFAULT_MODEL_RESULT_BYTES,

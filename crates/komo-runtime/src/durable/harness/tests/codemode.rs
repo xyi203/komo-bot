@@ -1449,7 +1449,10 @@ async fn concurrent_promise_all_calls_are_admitted_in_one_batch_commit() {
     for (idx, child) in children.iter().enumerate() {
         let key = nested_key(idx + 1);
         assert_eq!(child.input["key"], key);
-        assert_eq!(child.input["arguments"]["path"], format!("f{}.txt", idx + 1));
+        assert_eq!(
+            child.input["arguments"]["path"],
+            format!("f{}.txt", idx + 1)
+        );
         assert!(completed(child), "{:?}", child.state);
         let address = nested_address(owner, &key);
         assert!(

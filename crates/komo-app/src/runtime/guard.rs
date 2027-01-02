@@ -99,13 +99,27 @@ async fn ask(app: &App, ctx: &ToolContext, call: String, need: Need) -> Result<V
 }
 
 /// 别的 agent 动手之前来问（`docs/acp.md` §3）：命令和删除照 Bot 自己的规则，改文件只挡 Komo 自己的状态，
-/// 看不懂的都问用户。
+/// 看不懂的都问用户。Bot 是只读的时候只让它看，别的一律回绝，不问用户。
 pub(super) async fn agent_asks(
     app: &App,
     ctx: &ToolContext,
     agent: &str,
     request: Permission,
 ) -> Asked {
+    if ctx.sandbox.is_read_only() {
+        let looks = match (&request.command, request.kind.as_str()) {
+            (Some(command), _) => readonly::check(command).is_ok(),
+            (None, kind) => matches!(kind, "read" | "search" | "fetch" | "think"),
+        };
+        return if looks {
+            Asked::Allow
+        } else {
+            Asked::Refused(format!(
+                "没有做：{}。你把我设成了只读，我只能看和跑单纯的查看命令；要我做这一步，请在我的设置里把权限改成「自动」",
+                request.command.as_deref().unwrap_or(&request.title)
+            ))
+        };
+    }
     let need = match (&request.command, request.kind.as_str()) {
         (Some(command), _) => command_need(app, command, &request.cwd, ctx),
         (None, "read" | "search" | "fetch" | "think") => None,

@@ -294,3 +294,48 @@ async fn a_background_task_runs_on_the_plain_model() {
     );
     gw.stop().await;
 }
+
+#[tokio::test]
+async fn a_read_only_bot_is_driven_but_only_looks() {
+    let world = World::new();
+    let gw = world.home.start(FakeLlm::new(vec![])).await;
+    let request = komo_kernel::protocol::http::BotUpdateRequest {
+        model: Some("fake".into()),
+        sandbox: Some("read-only".into()),
+        ..Default::default()
+    };
+    let bots = gw.state().bots();
+    bots.update(crate::test_support::DEFAULT_BOT_ID, request)
+        .await
+        .unwrap();
+    let session = gw.open_session().await;
+    let seen = world.home.workspace().join("seen");
+    std::fs::write(&seen, "before").unwrap();
+    let seen = seen.display();
+
+    assert_eq!(
+        say(&gw, &session, &format!("run cat {seen}\nsay looked")).await,
+        "looked"
+    );
+    let steps = [
+        "run echo ran >> ran".to_owned(),
+        "run git push /nowhere/repo main".to_owned(),
+        format!("edit {seen}"),
+        format!("delete {seen}"),
+        "mystery thing".to_owned(),
+    ];
+    for step in &steps {
+        let told = say(&gw, &session, &format!("{step}\nsay went on")).await;
+        assert!(told.contains("设成了只读"), "{step}: {told}");
+        assert!(!told.contains("went on"), "{step}: {told}");
+    }
+    assert_eq!(world.file("seen"), "before");
+    assert_eq!(world.file("ran"), "");
+    assert!(gw.state().cards().open().await.unwrap().is_empty());
+    let system = &world.received("session/resume")[0]["_meta"]["antigravity"]["systemPrompt"];
+    assert!(
+        system["append"].as_str().unwrap().contains("设成了只读"),
+        "{system}"
+    );
+    gw.stop().await;
+}

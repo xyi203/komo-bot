@@ -691,14 +691,6 @@ fn check_agents(
                 "每个 bot 都必须配置 model",
             ));
         } else if let Some(model_cfg) = snapshot.model_catalog.completion(&profile.model) {
-            if let Some(agent) = model_cfg.driver()
-                && profile.sandbox.is_read_only()
-            {
-                issues.push(error(
-                    &format!("{prefix}.model"),
-                    format!("只读的 Bot 不能用 {agent}：它自己动手，Komo 保证不了只读"),
-                ));
-            }
             if let Some(effort) = &profile.effort {
                 let mut check = model_cfg.clone();
                 check.effort = Some(effort.clone());

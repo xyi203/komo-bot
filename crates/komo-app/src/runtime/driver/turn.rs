@@ -29,6 +29,11 @@ use crate::runtime::guard::{self, Asked};
 /// 它一轮最多跑这么久。没人等着超时，用户随时能停，这里只防它卡死。
 const TURN_LIMIT: Duration = Duration::from_secs(2 * 60 * 60);
 
+/// 一步不合规矩整轮就停，所以先告诉它。
+const READ_ONLY: &str = "用户把你设成了只读：只能看，不能改文件，命令只能用单纯的查看命令（cat、rg、sed -n、git log 这类），\
+    脚本和解释器也不行。越过这条这一轮会被叫停。要改东西时别动手，告诉用户你现在是只读，\
+    要做的话请用户在你的设置里把权限改成「自动」。";
+
 #[derive(Serialize, Deserialize)]
 struct Args {
     agent: String,
@@ -165,8 +170,12 @@ impl Tool for TurnTool {
         let cwd = plan.cwd.unwrap_or_else(|| ctx.cwd.clone());
         // 这一轮结束，凭证就作废。
         let pass = app.desk.open(Seat::new(self.tools.clone(), ctx.clone()));
+        let mut system = work.system;
+        if ctx.sandbox.is_read_only() {
+            system = format!("{system}\n{READ_ONLY}");
+        }
         let setup = Setup {
-            system: Some(work.system).filter(|system| !system.is_empty()),
+            system: Some(system).filter(|system| !system.is_empty()),
             model: Some(work.model).filter(|model| !model.is_empty()),
             server: pass.server(),
         };

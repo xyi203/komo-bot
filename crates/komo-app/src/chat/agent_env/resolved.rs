@@ -85,12 +85,7 @@ impl Resolved {
         if let Some(effort) = pick_effort {
             model.effort = effort_of(effort);
         }
-        if let Some(agent) = model.driver() {
-            if self.profile.sandbox.is_read_only() && self.is_conversation() {
-                return Err(HookError::NoModel(format!(
-                    "只读的 Bot 不能用 {agent}：换个模型，或者在 Bot 设置里把权限改成「自动」"
-                )));
-            }
+        if model.driver().is_some() {
             if self.can_be_driven(config) {
                 model.effort = None;
             } else {

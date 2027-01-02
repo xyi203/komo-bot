@@ -176,6 +176,6 @@ async fn a_bot_set_to_an_agent_keeps_it_in_place() {
 
     let read_only = json!({ "sandbox": "read-only" });
     let (status, body) = send(&gw, Method::PUT, &path, Some(read_only)).await;
-    assert_eq!(status, 422, "只读的 Bot 不能用 agent：{body}");
+    assert_eq!(status, 200, "只读的 Bot 也能用 agent：{body}");
     gw.stop().await;
 }

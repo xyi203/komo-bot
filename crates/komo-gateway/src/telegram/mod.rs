@@ -160,13 +160,14 @@ fn render_telegram(
 ) -> (String, Option<Route>, Option<Keyboard>) {
     let (title, body, url, origin, question) = match event {
         NotifyEvent::ItemAsked {
+            bot,
             item_id,
             item_title,
             question_id,
             question,
             options,
         } => (
-            "Komo 在等你",
+            format!("{bot} 在等你"),
             format!("{item_title}：{question}"),
             format!("/goals/{item_id}"),
             None,
@@ -178,7 +179,7 @@ fn render_telegram(
             chat_kind,
             ..
         } => (
-            "Komo 在等你",
+            format!("{} 在等你", origin.bot),
             text.clone(),
             chat_url(&origin.session, *chat_kind),
             Some(origin),
@@ -190,7 +191,7 @@ fn render_telegram(
             chat_kind,
             ..
         } => (
-            "Komo 的定时任务",
+            format!("{} 的定时任务", origin.bot),
             text.clone(),
             chat_url(&origin.session, *chat_kind),
             Some(origin),
@@ -202,7 +203,7 @@ fn render_telegram(
             chat_kind,
             ..
         } => (
-            "Komo",
+            origin.bot.clone(),
             text.clone(),
             chat_url(&origin.session, *chat_kind),
             Some(origin),
@@ -211,25 +212,25 @@ fn render_telegram(
         NotifyEvent::CardPosted {
             bot, text, origin, ..
         } => (
-            "Komo 在等你",
+            format!("{} 在等你", origin.bot),
             format!("{text}（在网页上点）"),
             format!("/bots/{bot}"),
             Some(origin),
             None,
         ),
         NotifyEvent::BotLoopExceeded { notice } => (
-            "bot 之间来回太多次",
+            "bot 之间来回太多次".to_owned(),
             notice.clone(),
             "/".to_owned(),
             None,
             None,
         ),
     };
-    let label = origin
-        .and_then(|origin| origin.label.as_deref())
-        .map(|label| format!(" · {label}"))
+    let chat = origin
+        .and_then(|origin| origin.chat.as_deref())
+        .map(|chat| format!(" · {chat}"))
         .unwrap_or_default();
-    let mut text = format!("{title}{label}\n\n{}", body.trim());
+    let mut text = format!("{title}{chat}\n\n{}", body.trim());
     if let Some(base) = public_url.filter(|base| !base.is_empty()) {
         text.push_str(&format!("\n\n{}{url}", base.trim_end_matches('/')));
     }
@@ -388,7 +389,13 @@ fn mention<'a>(agents: &AgentConfig, text: &'a str) -> Mention<'a> {
     let named: Vec<(&AgentProfile, &'a str)> = agents
         .agents
         .values()
-        .filter_map(|bot| Some((bot, after_name(rest, bot.name.trim())?)))
+        .filter_map(|bot| {
+            Some((
+                bot,
+                after_name(rest, agents.display_name(bot).trim())
+                    .or_else(|| after_name(rest, bot.name.trim()))?,
+            ))
+        })
         .collect();
     let Some(shortest) = named.iter().map(|(_, after)| after.len()).min() else {
         // 只有一个 bot 时没有点名这回事，`@types/node 怎么升` 就是一句话。
@@ -578,7 +585,7 @@ async fn submit(
         Ok::<_, String>((accepted, origin_of(&config, &record)))
     }
     .await;
-    let (accepted, ChatOrigin { session, label }) = match accepted {
+    let (accepted, ChatOrigin { session, label, .. }) = match accepted {
         Ok(accepted) => accepted,
         Err(error) => {
             tracing::warn!(%error, "Telegram 的消息没进对话");

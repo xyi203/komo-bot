@@ -197,7 +197,7 @@ pub(crate) async fn report(
         let name = snapshot
             .agent
             .get(&id)
-            .map(|profile| profile.name.clone())
+            .map(|profile| snapshot.agent.display_name(profile).to_owned())
             .unwrap_or_else(|| id.clone());
         bots.push(BotUsage {
             bot: id,

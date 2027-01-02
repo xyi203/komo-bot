@@ -55,6 +55,7 @@ impl Default for PromptFacts {
 /// [`SECTION_SKILLS`] 只留给升级前钉着它的会话（网关按已展示的原样沿用，下一个 head 才消失）。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sections(
+    bot_name: &str,
     workspace: &Path,
     background_task: bool,
     look_around: bool,
@@ -76,6 +77,7 @@ pub(crate) fn sections(
     push(
         SECTION_BASE,
         lean_base(
+            bot_name,
             workspace,
             bot_dir,
             skills_dirs,
@@ -87,7 +89,7 @@ pub(crate) fn sections(
     if let Some(block) = services_block(services) {
         push(SECTION_SERVICES, block);
     }
-    if let Some(block) = soul_block(bot_dir, soul_file) {
+    if let Some(block) = soul_block(bot_name, bot_dir, soul_file) {
         push(SECTION_SOUL, block);
     }
     if let Some(block) = project_block(project_files) {
@@ -102,10 +104,39 @@ pub(crate) fn sections(
     out
 }
 
+/// `base` 的第一句：它叫什么、在哪。Komo 是产品名，bot 用自己的名字。
+pub fn identity(bot_name: &str, workspace: &Path) -> String {
+    format!(
+        "{}跑在用户自己的机器上。工作目录 {}。",
+        named(bot_name),
+        workspace.display()
+    )
+}
+
+fn named(bot_name: &str) -> String {
+    format!("你是 {bot_name}，常驻在 Komo 里的助手，")
+}
+
+/// 这份 `base` 里写的是不是这个名字。
+pub(crate) fn base_names(base: &str, bot_name: &str) -> bool {
+    base.starts_with(&named(bot_name))
+}
+
+/// [`name_update_block`] 的开头；凭它在上下文里认出最近补过的那一块。
+pub const NAME_UPDATE_HEAD: &str = "（你现在叫 ";
+
+/// 改名之后补在输入后面的那一块（同 [`services_update_block`]：系统段不为它换）。
+pub(crate) fn name_update_block(bot_name: &str) -> String {
+    format!(
+        "{NAME_UPDATE_HEAD}{bot_name}。系统提示、SOUL 或以前的话里写的名字不同时，以 {bot_name} 为准；不用为这件事回复用户。）"
+    )
+}
+
 /// `base`：一段短的环境描述（`docs/lean.md` §4.2）。**不含任何会变的事实**——不列
 /// MCP 服务器（在单独的 `services` 段）、不列 skills、不列工具名——所以一个 head 内逐字节不变，提示缓存不会因为它被打掉；
 /// `{cwd}` 与 skills 目录在这个 head 开始时定下。规则不写在这里，写在命令的校验和报错里。
 fn lean_base(
+    bot_name: &str,
     workspace: &Path,
     bot_dir: &Path,
     skills_dirs: &[String],
@@ -143,7 +174,7 @@ fn lean_base(
         "需要就用 sed -n / grep -n 读（本机没装 rg）。"
     };
     let mut prompt = format!(
-        "你是 komo，跑在用户自己机器上的常驻助手。工作目录 {}。\n\
+        "{}\n\
          工具只有一个：codemode，写 TS 脚本，description 写一句人话。\
          $`命令` 跑 shell，read/edit 读写文件（read 能看图），tools.* 调外部服务（先 await api(\"服务名或功能\") 查签名）。\n\
          互不依赖的几步并进一个脚本，用 Promise.all 并发。\n\
@@ -158,7 +189,7 @@ fn lean_base(
          碰到 komo 或环境本身的问题（命令找不到、权限、服务异常），回复末尾单列一行「环境问题：…」，用户好去修。\n\
          工具输出太长时中间会被截掉，完整内容在给出的路径里，{search}\n\
          每轮之后 komo 追加一行用量（context 的分母是压缩阈值，≈ 是估算）。\n",
-        workspace.display(),
+        identity(bot_name, workspace),
     );
     // 主会话：身份与规则都在提示里（SOUL 段、MEMORY 段），教清维护规则与绝对路径；
     // worker 与 look-around：只读，没有维护规则（worker 也不带 SOUL）。
@@ -214,9 +245,14 @@ fn upkeep(bot_dir: &Path) -> String {
 pub const AGENT_TOOLS: &str = "Komo 自己的状态和能力在 MCP 服务器 komo 里";
 
 /// 外部 agent 驱动的对话用的 `base`（`docs/acp.md` §6）：它有自己的工具和习惯，只说它不知道的。
-pub fn agent_base(workspace: &Path, bot_dir: &Path, skills_dirs: &[String]) -> String {
+pub fn agent_base(
+    bot_name: &str,
+    workspace: &Path,
+    bot_dir: &Path,
+    skills_dirs: &[String],
+) -> String {
     let mut prompt = format!(
-        "你是 komo，跑在用户自己机器上的常驻助手，用户在 Komo 里和你说话。工作目录 {}。\n\
+        "{}\n\
          读写文件、跑命令用你自己的工具。{AGENT_TOOLS}，后文的 tools.item({{ action: \"list\" }}) 指用这些参数调它的 item 工具：\n  \
          item     你答应要做的事：状态、完成标准、向用户提问\n  \
          task     派后台任务；到点、定时或等条件满足时叫醒你；和别的 bot 来往\n  \
@@ -226,7 +262,7 @@ pub fn agent_base(workspace: &Path, bot_dir: &Path, skills_dirs: &[String]) -> S
          你说的每句话用户都看得到：直接给结果，不复述过程。被叫醒时开头会写明原因；不值得转告就只回 NO_REPLY。\n\
          收不回或往外发的操作单独做一步，Komo 会先请用户点同意：没让你做就照提示结束这一轮，用户点了会叫醒你。发邮件只写草稿，用户在卡片里发。\n\
          碰到 Komo 或环境本身的问题（命令找不到、权限、服务异常），回复末尾单列一行「环境问题：…」，用户好去修。\n",
-        workspace.display(),
+        identity(bot_name, workspace),
     );
     prompt.push_str(&upkeep(bot_dir));
     if !skills_dirs.is_empty() {
@@ -309,10 +345,10 @@ pub(crate) fn services_update_block(services: &[ToolNamespace]) -> String {
 }
 
 /// `SOUL.md` 那一段：文件正文原样，开头一句说明它是这个 head 开始时的样子。空白正文不出现。
-fn soul_block(bot_dir: &Path, content: Option<&str>) -> Option<String> {
+fn soul_block(bot_name: &str, bot_dir: &Path, content: Option<&str>) -> Option<String> {
     let content = content.map(str::trim).filter(|text| !text.is_empty())?;
     Some(format!(
-        "SOUL（{}/SOUL.md，你的身份，本会话开始时的内容，之后改过的以文件为准）：\n{content}",
+        "SOUL（{}/SOUL.md，你的身份，本会话开始时的内容，之后改过的以文件为准；你叫 {bot_name}，里面写的名字不同时以 {bot_name} 为准）：\n{content}",
         bot_dir.display()
     ))
 }

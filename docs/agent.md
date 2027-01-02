@@ -743,7 +743,7 @@ struct PromptSection {
 ```text
 Instructions        身份指令，最前（with_instructions，§4.3）
     ↓
-Identity            “你是 komo …” / “你是 komo 派出去的子代理 …”
+Identity            “你是 <bot 名> …”
     ↓
 Delegated Task      只有子代理
     ↓

@@ -144,11 +144,11 @@ async fn a_question_wakes_the_other_bot_and_the_guards_refuse_with_reasons() {
     .await;
     assert_eq!(status, 200, "{again}");
     assert_eq!(again["repeated"], true, "{again}");
-    // 发件方对话里那一行（bot.sent → line.reply），网页据首行画成「已问 assistant：…」。
+    // 发件方对话里那一行（bot.sent → line.reply），网页据首行画成「已问 Komo Bot：…」。
     let shown =
         serde_json::to_string(&gateway.events(&SessionId::from_raw(&ledger)).await).unwrap();
     assert!(
-        shown.contains("[已发给 bot assistant · question m1]"),
+        shown.contains("[已发给 bot Komo Bot · question m1]"),
         "{shown}"
     );
 
@@ -187,7 +187,7 @@ async fn a_question_wakes_the_other_bot_and_the_guards_refuse_with_reasons() {
     let first = &mail["messages"][0];
     assert_eq!(first["kind"], "question", "{mail}");
     assert_eq!(first["from_name"], "ledger", "{mail}");
-    assert_eq!(first["to_name"], "assistant", "{mail}");
+    assert_eq!(first["to_name"], "Komo Bot", "{mail}");
     assert_eq!(first["reply"]["body"], "交了，12 号", "{mail}");
 
     // 每天条数：ledger 上限 3，已经发了 1 条。

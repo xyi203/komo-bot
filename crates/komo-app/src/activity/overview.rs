@@ -35,7 +35,7 @@ fn bot_info(snapshot: &ConfigSnapshot, bot_id: &str) -> WorkerBotInfo {
     match snapshot.agent.get(bot_id) {
         Some(profile) => WorkerBotInfo {
             id: profile.id.clone(),
-            name: profile.name.clone(),
+            name: snapshot.agent.display_name(profile).to_owned(),
             avatar: profile.avatar.clone(),
         },
         None => WorkerBotInfo {

@@ -9,7 +9,11 @@ use komo_kernel::types::ids::{ItemId, RunId, SessionId};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatOrigin {
     pub session: SessionId,
-    /// `None` 表示默认 bot 的主对话。
+    /// 说话的 bot 叫什么。
+    pub bot: String,
+    /// 支线的标题；主对话没有。
+    pub chat: Option<String>,
+    /// 回复前面标的出处。`None` 表示默认 bot 的主对话。
     pub label: Option<String>,
 }
 
@@ -26,6 +30,8 @@ pub enum ChatKind {
 pub enum NotifyEvent {
     /// Item 上有一个待用户回答的问题（`item.ask`）。
     ItemAsked {
+        /// 提问的 bot 叫什么。
+        bot: String,
         item_id: ItemId,
         item_title: String,
         question_id: String,

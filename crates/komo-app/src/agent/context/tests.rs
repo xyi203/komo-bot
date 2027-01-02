@@ -9,6 +9,7 @@ use super::*;
 
 fn input() -> ContextInput {
     ContextInput {
+        bot_name: "Scout".into(),
         project_files: Vec::new(),
         workspace: PathBuf::from("/tmp/w"),
         skills_dirs: Vec::new(),
@@ -36,7 +37,7 @@ fn prompt_of(input: &ContextInput) -> String {
 #[test]
 fn base_leads_the_system_prompt() {
     let prompt = prompt_of(&input());
-    assert!(prompt.starts_with("你是 komo"), "{prompt}");
+    assert!(prompt.starts_with("你是 Scout"), "{prompt}");
 }
 
 /// 任务会话的 `base` 段末尾是任务模式；对话会话没有，段的 key 与次序不变。
@@ -76,6 +77,11 @@ fn the_soul_is_a_section_after_base_and_empty_ones_are_skipped() {
     assert_eq!(keys, ["base", "soul", "project", "memory_file"]);
     let soul = &sections[1].1;
     assert!(soul.starts_with("SOUL（/tmp/bot/SOUL.md"), "{soul}");
+    assert!(
+        soul.contains("你叫 Scout，里面写的名字不同时以 Scout 为准"),
+        "{soul}"
+    );
+    assert_eq!(file_section_body(soul), "# 灵魂\n说话简短，不寒暄。");
     assert!(soul.ends_with("# 灵魂\n说话简短，不寒暄。"), "{soul}");
     assert!(sections[0].1.contains("{ forget: "));
 
@@ -212,7 +218,7 @@ fn system_sections_are_keyed_in_prompt_order_and_skip_the_empty_ones() {
     });
     let keys: Vec<&str> = sections.iter().map(|(key, _)| key.as_str()).collect();
     assert_eq!(keys, ["base", "project"], "没有 skills 段");
-    assert!(sections[0].1.starts_with("你是 komo"));
+    assert!(sections[0].1.starts_with("你是 Scout"));
     assert!(sections[0].1.contains("skills 在 /s"), "{}", sections[0].1);
 
     let bare = system_sections(&input());

@@ -33,7 +33,7 @@ use komo_kernel::protocol::config::{ConfigIssue, ConfigSnapshot, IssueSeverity, 
 use komo_llm::{EffortCapabilities, Secrets};
 
 pub use bots::{
-    BotPatch, bot_toml_path, check_bot_name, create_bot_toml, edit_bot_toml_file,
+    BotPatch, bot_toml_path, check_bot_name, check_name_free, create_bot_toml, edit_bot_toml_file,
     patch_bot_toml_text, render_bot_toml, set_bot_look_around_text, set_bot_tidy_up_text,
     slug_from_name,
 };

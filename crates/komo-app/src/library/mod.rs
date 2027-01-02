@@ -279,7 +279,7 @@ fn view(snapshot: &ConfigSnapshot, stored: StoredLibraryItem) -> LibraryItem {
         bot_name: snapshot
             .agent
             .get(&stored.bot)
-            .map(|profile| profile.name.clone()),
+            .map(|profile| snapshot.agent.display_name(profile).to_owned()),
         url: file.is_none().then_some(stored.source),
         id: stored.id,
         bot: stored.bot,

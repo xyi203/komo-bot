@@ -1146,7 +1146,7 @@ async fn the_system_sections_follow_the_prompt_order() {
         .map(|section| section.text.as_str())
         .collect::<Vec<_>>()
         .join("\n\n");
-    assert!(joined.starts_with("你是 komo"), "{joined}");
+    assert!(joined.starts_with("你是 Komo Bot，"), "{joined}");
     assert!(joined.contains("你是 coder。"), "{joined}");
     assert!(joined.contains("项目规范"), "{joined}");
     let keys: Vec<&str> = setup.sections.iter().map(|s| s.key.as_str()).collect();
@@ -1720,7 +1720,7 @@ async fn a_durable_turn_runs_on_the_hooks_prompt_tools_and_model() {
         let requests = llm.requests.lock().unwrap();
         let request = &requests[0];
         assert!(
-            request.system_prompt.starts_with("你是 komo")
+            request.system_prompt.starts_with("你是 Komo Bot，")
                 && request.system_prompt.contains("你是端到端测试助手。"),
             "{}",
             request.system_prompt

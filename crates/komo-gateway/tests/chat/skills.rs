@@ -61,7 +61,7 @@ async fn the_system_prompt_points_at_the_skills_dirs_without_listing_them() {
         !prompt.contains("pr-review") && !prompt.contains("Skills（"),
         "不列目录行：{prompt}"
     );
-    assert!(prompt.contains("你是 komo"), "{prompt}");
+    assert!(prompt.contains("你是 Komo Bot"), "{prompt}");
 }
 
 /// 整个系统提示钉到下一次 head：Run 停在退避上时 skills 目录变了并重载，续跑那一段的系统提示仍与第一段逐字

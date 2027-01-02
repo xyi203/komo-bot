@@ -405,7 +405,7 @@ impl ConfigOps {
         };
         let users: Vec<String> = (config.agent.agents.values())
             .filter(|profile| uses(&profile.model))
-            .map(|profile| format!("「{}」", profile.name))
+            .map(|profile| format!("「{}」", config.agent.display_name(profile)))
             .collect();
         if users.is_empty() {
             return Ok(());

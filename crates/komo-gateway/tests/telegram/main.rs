@@ -251,12 +251,14 @@ async fn what_the_browser_is_told_also_reaches_telegram_in_full() {
         text: body.clone(),
         origin: ChatOrigin {
             session: komo_kernel::types::ids::SessionId::from_raw("s-main"),
+            bot: "Scout".into(),
+            chat: None,
             label: None,
         },
         chat_kind: ChatKind::Main,
     });
     let (chat, text) = bot
-        .wait_sent(|(_, text)| text.contains("Komo 的定时任务"))
+        .wait_sent(|(_, text)| text.contains("Scout 的定时任务"))
         .await;
     assert_eq!(chat, OPERATOR);
     // 浏览器推送截到 140 字；Telegram 这份是全文。
@@ -269,13 +271,14 @@ async fn what_the_browser_is_told_also_reaches_telegram_in_full() {
 async fn a_question_card_reaches_telegram_with_one_button_per_option() {
     let (_home, gw, bot) = start(FakeLlm::finisher("好")).await;
     gw.state().notify_operator(NotifyEvent::ItemAsked {
+        bot: "Scout".into(),
         item_id: komo_kernel::types::ids::ItemId::from_raw("m-1"),
         item_title: "发布观察".into(),
         question_id: "q2".into(),
         question: "要不要现在回滚？".into(),
         options: vec!["A. 立即回滚".into(), "B. 先观察 30 分钟".into()],
     });
-    bot.wait_sent(|(_, text)| text.contains("要不要现在回滚"))
+    bot.wait_sent(|(_, text)| text.starts_with("Scout 在等你") && text.contains("要不要现在回滚"))
         .await;
     let keyboards = bot.keyboards.lock().unwrap().clone();
     assert_eq!(
@@ -379,11 +382,13 @@ async fn replying_to_a_notification_returns_to_its_chat_even_after_a_restart() {
         text: "构建红了".into(),
         origin: ChatOrigin {
             session: komo_kernel::types::ids::SessionId::from_raw(side.clone()),
-            label: Some("看构建".into()),
+            bot: "Scout".into(),
+            chat: Some("看构建".into()),
+            label: Some("Scout · 看构建".into()),
         },
         chat_kind: ChatKind::Side,
     });
-    let notice = bot.sent_id("Komo · 看构建\n\n构建红了").await;
+    let notice = bot.sent_id("Scout · 看构建\n\n构建红了").await;
     gw.stop().await;
 
     let gw = home

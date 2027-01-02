@@ -112,7 +112,7 @@ pub fn listed(automations: &Automations) -> Vec<Listed> {
             let last = load_state(&files_of(automations, &profile.id)).last_run_ms;
             Listed {
                 agent: profile.id.clone(),
-                name: profile.name.clone(),
+                name: config.agent.display_name(profile).to_owned(),
                 next_ms: earliest_next(last, now_ms(automations)),
             }
         })

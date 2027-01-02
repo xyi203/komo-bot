@@ -102,7 +102,7 @@ async fn the_agent_answers_in_one_session_with_the_bots_persona_and_model() {
         .as_str()
         .unwrap()
         .to_owned();
-    assert!(system.contains("你是 komo") && system.contains("保持 MEMORY 最新"));
+    assert!(system.contains("你是 Komo Bot") && system.contains("保持 MEMORY 最新"));
     assert!(!system.contains("codemode"), "{system}");
     let prompts = world.prompts();
     assert!(prompts[1].ends_with("say two"), "{prompts:?}");

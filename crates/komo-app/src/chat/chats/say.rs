@@ -207,11 +207,14 @@ pub fn origin_of(
     let chat = (record.kind != SessionKind::Main)
         .then(|| record.title.as_deref().unwrap_or("没有标题的对话").trim());
     // 只有一个 bot 时不用报它的名字。
-    let bot = (config.agent.agents.len() > 1 && (chat.is_some() || bot.id != default.id))
-        .then_some(bot.name.as_str());
-    let parts: Vec<&str> = [bot, chat].into_iter().flatten().collect();
+    let name = config.agent.display_name(bot);
+    let marked =
+        (config.agent.agents.len() > 1 && (chat.is_some() || bot.id != default.id)).then_some(name);
+    let parts: Vec<&str> = [marked, chat].into_iter().flatten().collect();
     ChatOrigin {
         session: komo_kernel::types::ids::SessionId::from_raw(record.id.clone()),
+        bot: name.to_owned(),
+        chat: chat.map(str::to_owned),
         label: (!parts.is_empty()).then(|| parts.join(" · ")),
     }
 }

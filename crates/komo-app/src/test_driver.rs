@@ -714,12 +714,14 @@ mod tests {
             events.iter().any(|event| matches!(
                 event,
                 NotifyEvent::ItemAsked {
+                    bot,
                     item_id,
                     question_id: qid,
                     question,
                     options,
                     ..
-                } if item_id == &item.id
+                } if bot == "验收助理"
+                    && item_id == &item.id
                     && qid == &question_id
                     && question == "是否现在放量？"
                     && options == &vec!["放量".to_owned(), "先等".to_owned()]

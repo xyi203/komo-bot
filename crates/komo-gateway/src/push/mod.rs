@@ -84,13 +84,14 @@ pub fn render_push(event: &NotifyEvent) -> PushMessage {
     };
     match event {
         NotifyEvent::ItemAsked {
+            bot,
             item_id,
             item_title,
             question_id,
             question,
             options,
         } => PushMessage {
-            title: "Komo 在等你".to_owned(),
+            title: format!("{bot} 在等你"),
             body: format!("{item_title}：{question}"),
             url: format!("/goals/{item_id}"),
             tag: Some(format!("item-ask:{item_id}:{question_id}")),
@@ -106,7 +107,7 @@ pub fn render_push(event: &NotifyEvent) -> PushMessage {
             origin,
             chat_kind,
         } => PushMessage {
-            title: "Komo 在等你".to_owned(),
+            title: format!("{} 在等你", origin.bot),
             body: text.clone(),
             url: chat_url(&origin.session, *chat_kind),
             tag: Some(key.clone()),
@@ -118,7 +119,7 @@ pub fn render_push(event: &NotifyEvent) -> PushMessage {
             origin,
             chat_kind,
         } => PushMessage {
-            title: "Komo 的定时任务".to_owned(),
+            title: format!("{} 的定时任务", origin.bot),
             body: text.clone(),
             url: chat_url(&origin.session, *chat_kind),
             tag: Some(key.clone()),
@@ -130,16 +131,19 @@ pub fn render_push(event: &NotifyEvent) -> PushMessage {
             origin,
             chat_kind,
         } => PushMessage {
-            title: "Komo".to_owned(),
+            title: origin.bot.clone(),
             body: text.clone(),
             url: chat_url(&origin.session, *chat_kind),
             tag: Some(format!("reply:{}", run.as_str())),
             question: None,
         },
         NotifyEvent::CardPosted {
-            card, bot, text, ..
+            card,
+            bot,
+            text,
+            origin,
         } => PushMessage {
-            title: "Komo 在等你".to_owned(),
+            title: format!("{} 在等你", origin.bot),
             body: text.clone(),
             url: format!("/bots/{bot}"),
             tag: Some(format!("card:{card}")),
@@ -445,6 +449,7 @@ mod tests {
     #[test]
     fn render_push_keeps_item_question_wire_format() {
         let msg = render_push(&NotifyEvent::ItemAsked {
+            bot: "Scout".into(),
             item_id: ItemId::from_raw("m-1"),
             item_title: "发布观察".into(),
             question_id: "q2".into(),
@@ -452,7 +457,7 @@ mod tests {
             options: vec!["A. 立即回滚".into(), "B. 再观察".into()],
         });
         let value = serde_json::to_value(&msg).expect("serialize");
-        assert_eq!(value["title"], "Komo 在等你");
+        assert_eq!(value["title"], "Scout 在等你");
         assert_eq!(value["body"], "发布观察：要不要现在回滚？");
         assert_eq!(value["url"], "/goals/m-1");
         assert_eq!(value["tag"], "item-ask:m-1:q2");
@@ -471,10 +476,13 @@ mod tests {
             text: "好了".into(),
             origin: ChatOrigin {
                 session: SessionId::from_raw("s-main"),
+                bot: "Komo Bot".into(),
+                chat: None,
                 label: None,
             },
             chat_kind: ChatKind::Main,
         });
+        assert_eq!(main.title, "Komo Bot");
         assert_eq!(main.url, "/");
         assert_eq!(main.tag.as_deref(), Some("reply:run-1"));
 
@@ -483,12 +491,14 @@ mod tests {
             text: "日报".into(),
             origin: ChatOrigin {
                 session: SessionId::from_raw("s-side"),
-                label: Some("研究".into()),
+                bot: "Scout".into(),
+                chat: Some("研究".into()),
+                label: Some("Scout · 研究".into()),
             },
             chat_kind: ChatKind::Side,
         });
         assert_eq!(side.url, "/chats/s-side");
-        assert_eq!(side.title, "Komo 的定时任务");
+        assert_eq!(side.title, "Scout 的定时任务");
         assert_eq!(side.tag.as_deref(), Some("cron:1"));
     }
 }

@@ -453,9 +453,24 @@ pub async fn answer_question_with(
     Ok(answered)
 }
 
+/// 提问的会话归哪个 bot；认不出就是默认 bot。
+async fn asking_bot(items: &Items, question: &ItemNote) -> String {
+    let agents = items.base.snapshot().agent.clone();
+    let mut asked_by = agents.default_bot.clone();
+    if let (Ok(core), Some(session)) = (items.base.core(), &question.session)
+        && let Ok(record) = core.session(session.as_str()).await
+        && let Ok(bot) = core.bot_of(&record, &agents.default_bot).await
+    {
+        asked_by = bot;
+    }
+    let profile = (agents.get(&asked_by)).unwrap_or_else(|| agents.default_profile());
+    agents.display_name(profile).to_owned()
+}
+
 /// 问了用户一个问题：发出纯业务通知，由注入的 `Notifier` 渲染到浏览器（带选项按钮）与 Telegram（带内联按钮）。
-pub(crate) fn notify_question(items: &Items, item: &Item, question: &ItemNote) {
+pub(crate) async fn notify_question(items: &Items, item: &Item, question: &ItemNote) {
     items.base.notify(NotifyEvent::ItemAsked {
+        bot: asking_bot(items, question).await,
         item_id: item.id.clone(),
         item_title: item.title.clone(),
         question_id: question.id.clone(),

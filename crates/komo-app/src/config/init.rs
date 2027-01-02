@@ -11,6 +11,8 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use komo_kernel::types::agent::DEFAULT_BOT_NAME;
+
 use super::file::Sources;
 
 /// 模板里模型凭证的变量名（`.env` 里填它）。
@@ -116,7 +118,7 @@ fn write_default_bot(home: &Path, bot_id: &str) -> Result<(), InitError> {
     }
     let body = format!(
         "id = \"{bot_id}\"\n\
-         name = \"assistant\"\n\
+         name = \"{DEFAULT_BOT_NAME}\"\n\
          model = \"chat\"\n"
     );
     std::fs::write(&path, body).map_err(io_error(&path))?;
@@ -243,7 +245,7 @@ mod tests {
         let snapshot = holder.current();
         let default_bot = snapshot.agent.default_bot.clone();
         assert!(!default_bot.is_empty());
-        assert_eq!(snapshot.agent.default_profile().name, "assistant");
+        assert_eq!(snapshot.agent.default_profile().name, DEFAULT_BOT_NAME);
         assert!(home.path().join("bots/assistant/bot.toml").exists());
         assert_eq!(snapshot.model.model, "gpt-5");
         assert_eq!(snapshot.model.api_key_env, API_KEY_VARIABLE);

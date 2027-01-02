@@ -135,7 +135,7 @@ fn name_of(agents: &AgentConfig, id: &str) -> String {
     }
     agents
         .get(id)
-        .map(|profile| profile.name.clone())
+        .map(|profile| agents.display_name(profile).to_owned())
         .unwrap_or_else(|| id.to_owned())
 }
 
@@ -361,13 +361,14 @@ pub async fn send(bots: &Bots, request: BotSendRequest) -> OperationResult<Resul
     let snapshot = bots.base.snapshot();
     let agents = snapshot.agent.clone();
     let target = resolve(&agents, to)?.clone();
+    let target_name = agents.display_name(&target).to_owned();
     if target.id == me.bot {
         return Err(OperationError::invalid("不能发给自己"));
     }
     if !target.peers.accept {
         return Err(OperationError::new(
             ErrorCode::Denied,
-            format!("{} 设置了不接受其他 bot 的消息", target.name),
+            format!("{} 设置了不接受其他 bot 的消息", target_name),
         ));
     }
     let per_day = agents
@@ -394,7 +395,7 @@ pub async fn send(bots: &Bots, request: BotSendRequest) -> OperationResult<Resul
     if main.lifecycle != SessionLifecycle::Active {
         return Err(OperationError::new(
             ErrorCode::Conflict,
-            format!("{} 的主对话不收新输入", target.name),
+            format!("{} 的主对话不收新输入", target_name),
         ));
     }
     let destination = main.current_branch;
@@ -456,7 +457,7 @@ pub async fn send(bots: &Bots, request: BotSendRequest) -> OperationResult<Resul
                 if is_stopped(tx, destination).await? {
                     return Ok(Err(Refusal::Plain(format!(
                         "{} 的对话停住了，现在收不了消息",
-                        target.name
+                        target_name
                     ))));
                 }
                 mailbox.next_seq += 1;
@@ -482,7 +483,7 @@ pub async fn send(bots: &Bots, request: BotSendRequest) -> OperationResult<Resul
                     "from": from,
                     "fromName": my_name,
                     "to": target.id,
-                    "toName": target.name,
+                    "toName": target_name,
                     "subject": subject,
                     "body": body,
                     "item": mail.item,
@@ -732,7 +733,7 @@ pub fn peers(bots: &Bots, me: Option<&str>) -> Vec<BotPeer> {
         .values()
         .map(|profile| BotPeer {
             id: profile.id.clone(),
-            name: profile.name.clone(),
+            name: agents.display_name(profile).to_owned(),
             card: profile
                 .peers
                 .card

@@ -5,6 +5,7 @@
 //! |---|---|
 //! | `tools` | 工具表：MCP 有超时地等连上，撤掉的工具放桩，任务会话去掉 `task` |
 //! | `sections` | 系统段（key 与"已展示的段钉住"的规则见该文件） |
+//! | `name_sync` | bot 改名之后告诉进行中的对话 |
 //! | `services_sync` | 服务清单在会话中途变了时补的提示（系统段里的清单钉住不换） |
 //! | `references_sync` | 用户给这个 bot 的参考资料有哪些，变了再列一次 |
 //! | `recall` | 每个 Run 的目标块（记忆不再自动注入，`docs/lean.md` §5.5） |
@@ -20,6 +21,7 @@ mod bot_files_sync;
 mod compaction;
 #[cfg(test)]
 mod hooks_tests;
+mod name_sync;
 mod recall;
 mod references_sync;
 mod sections;
@@ -196,6 +198,7 @@ async fn additions(
             state, resolved, &request, shown, tools,
         ));
     }
+    drafts.extend(name_sync::entry(state, resolved, &request, shown));
     drafts.extend(references_sync::entries(state, resolved, &request));
     drafts.extend(recall::entries(state, resolved, request, &records).await);
     drafts

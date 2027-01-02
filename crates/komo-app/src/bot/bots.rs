@@ -8,7 +8,8 @@
 use std::collections::HashMap;
 
 use crate::config::{
-    BotPatch, EditError, bot_toml_path, create_bot_toml, edit_bot_toml_file, patch_bot_toml_text,
+    BotPatch, EditError, bot_toml_path, check_name_free, create_bot_toml, edit_bot_toml_file,
+    patch_bot_toml_text,
 };
 use jiff::Timestamp;
 use komo_kernel::protocol::config::ConfigSnapshot;
@@ -285,7 +286,7 @@ pub(crate) async fn create(bots: &Bots, request: BotCreateRequest) -> OperationR
     };
     check_effort(bots, &model, request.effort.as_deref())?;
     let patch = BotPatch {
-        name: Some(request.name),
+        name: Some(request.name.clone()),
         avatar: request.avatar,
         model: Some(model.clone()),
         effort: request.effort,
@@ -293,7 +294,8 @@ pub(crate) async fn create(bots: &Bots, request: BotCreateRequest) -> OperationR
         ..BotPatch::default()
     };
     let now = bots.base.clock.now();
-    let created = run_bot_edit(bots, |data_dir, _| {
+    let created = run_bot_edit(bots, |data_dir, snapshot| {
+        check_name_free(&snapshot.agent, &request.name, None)?;
         let bots_dir = std::path::Path::new(data_dir).join("bots");
         create_bot_toml(&bots_dir, now, &patch, &model)
     })
@@ -357,6 +359,11 @@ pub(crate) async fn update(
             .agent
             .get(&id_owned)
             .ok_or_else(|| EditError::NotFound(format!("bot `{id_owned}`")))?;
+        if let Some(name) = patch.name.as_deref()
+            && name.trim() != current.name
+        {
+            check_name_free(&snapshot.agent, name, Some(&id_owned))?;
+        }
         let path = bot_toml_path(&snapshot.start_only.data_dir, current);
         edit_bot_toml_file(&path, |text| patch_bot_toml_text(text, &patch))
     })

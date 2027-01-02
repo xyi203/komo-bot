@@ -1,12 +1,14 @@
 //! 主页 = bot（`docs/lean.md` §9.7、§9.8）：`/v1/bots` 的列表与状态、新建（只填名字、中文与空格、英文 slug）、
 //! 改名（uuid 与目录不变）、设置（稀疏 `bot.toml`），以及每个 bot 的 `SOUL.md` / `MEMORY.md`。
 
+use komo_app::agent::context::NAME_UPDATE_HEAD;
 use komo_app::memory::docs;
 use komo_gateway::service::test_support::harness::{
     DEFAULT_BOT_ID, FakeLlm, GatewayBuilder, Home, TestGateway, call_round, config_toml, outcome,
     text_round, wait_run,
 };
 use komo_gateway::service::test_support::{BotFiles, Gate, PROJECTION_HEADER, write_bot};
+use komo_kernel::durable::{Content, Message};
 use komo_kernel::types::ids::{ItemId, SessionId};
 use serde_json::{Value, json};
 
@@ -119,11 +121,16 @@ async fn the_list_starts_with_the_default_bot_and_a_new_bot_gets_its_own_home_ch
 }
 
 #[tokio::test]
-async fn creating_a_bot_allows_duplicate_names_and_rejects_invalid_inputs() {
+async fn creating_a_bot_rejects_taken_names_and_invalid_inputs() {
     let gateway = start().await;
-    // 同名新建允许：生成带 `-2` 后缀的目录与新 uuid。
+    // 默认 bot 的原名、显示的名字都算占用，不分大小写。
+    for taken in ["assistant", " Assistant ", "komo bot"] {
+        let (status, body) = gateway.post_json("/v1/bots", json!({"name": taken})).await;
+        assert_eq!(status, 409, "{taken:?}：{body}");
+    }
+    // 名字不同、目录名撞了：生成带 `-2` 后缀的目录与新 uuid。
     let (status, dup) = gateway
-        .post_json("/v1/bots", json!({"name": "assistant"}))
+        .post_json("/v1/bots", json!({"name": "Assistant!"}))
         .await;
     assert_eq!(status, 200, "{dup}");
     let dup_id = dup["id"].as_str().unwrap().to_owned();
@@ -145,6 +152,96 @@ async fn creating_a_bot_allows_duplicate_names_and_rejects_invalid_inputs() {
     // 拦下的都没落盘。
     let (_, list) = gateway.get_json("/v1/bots").await;
     assert_eq!(ids(&list).len(), 2);
+}
+
+/// 改名：撞了别的 bot 就拒绝、名字不动；自己换大小写、原样再存都行。
+#[tokio::test]
+async fn renaming_a_bot_to_a_taken_name_is_refused() {
+    let gateway = start().await;
+    for name in ["Scout", "Shelf"] {
+        let (status, body) = gateway.post_json("/v1/bots", json!({"name": name})).await;
+        assert_eq!(status, 200, "{body}");
+    }
+    let (_, list) = gateway.get_json("/v1/bots").await;
+    let scout = list["bots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "Scout")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let path = format!("/v1/bots/{scout}");
+    let (status, body) = put_json(&gateway, &path, json!({"name": "shelf"})).await;
+    assert_eq!(status, 409, "{body}");
+    assert!(
+        body.to_string().contains("已经有叫「shelf」的 bot"),
+        "{body}"
+    );
+    for name in ["SCOUT", "SCOUT"] {
+        let (status, body) = put_json(&gateway, &path, json!({"name": name})).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["name"], "SCOUT");
+    }
+}
+
+/// 改名之后，进行中的对话下一轮就知道：系统提示一个字节都不换，新名字补在输入后面，同一个名字只补一次。
+#[tokio::test]
+async fn a_rename_reaches_a_running_conversation_without_touching_its_system_prompt() {
+    let llm = FakeLlm::finisher("好");
+    let home = Home::with_config(&config_toml(""));
+    let gateway = home.start(llm.clone()).await;
+    let session = gateway.open_session().await;
+    let rename = |name: &'static str| {
+        let gateway = &gateway;
+        async move {
+            let path = format!("/v1/bots/{DEFAULT_BOT_ID}");
+            let (status, body) = gateway
+                .request(reqwest::Method::PUT, &path, Some(json!({ "name": name })))
+                .await;
+            assert_eq!(status, 200, "{body}");
+        }
+    };
+    let ask = |key: &'static str| {
+        let (gateway, session) = (&gateway, &session);
+        async move {
+            let run = gateway.submit(session, key, "在吗").await.run;
+            gateway.wait_terminal(&run).await;
+            let core = gateway.state().core().expect("Durable 模式");
+            let branch = core.session(session.as_str()).await.unwrap().current_branch;
+            let view = core.engine.context(branch, None).await.unwrap();
+            let told: Vec<String> = (view.messages.iter())
+                .filter_map(|message| match message {
+                    Message::User(user) => match &user.content {
+                        Content::Text(text) if text.starts_with(NAME_UPDATE_HEAD) => {
+                            Some(text.clone())
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
+            told
+        }
+    };
+    let prompt = |index: usize| llm.requests.lock().unwrap()[index].system_prompt.clone();
+
+    assert!(ask("name-1").await.is_empty());
+    assert!(prompt(0).starts_with("你是 Komo Bot，"), "{}", prompt(0));
+
+    rename("小管家").await;
+    let told = ask("name-2").await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("你现在叫 小管家"), "{told:?}");
+    assert_eq!(prompt(1), prompt(0), "系统提示不换");
+    assert_eq!(ask("name-3").await.len(), 1, "同一个名字不再补");
+
+    rename("assistant").await;
+    let told = ask("name-4").await;
+    assert_eq!(told.len(), 2, "改回去也要说：{told:?}");
+    assert!(told[1].contains("你现在叫 Komo Bot"), "{told:?}");
+    gateway.stop().await;
 }
 
 /// 没设过时只有默认 bot 置顶；两边都能改，写进各自的 `bot.toml`。

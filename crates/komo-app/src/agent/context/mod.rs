@@ -16,10 +16,11 @@ use komo_kernel::types::delegate::DelegateContract;
 use komo_kernel::types::tool::ToolNamespace;
 
 pub use prompt::{
-    AGENT_TOOLS, DEFAULT_SOUL_TEMPLATE, PROJECT_UPDATE_HEAD, PromptFacts, SECTION_BASE,
-    SECTION_MEMORY_FILE, SECTION_PROJECT, SECTION_SERVICES, SECTION_SHARED_MEMORY, SECTION_SKILLS,
-    SECTION_SOUL, SERVICES_UPDATE_HEAD, TASK_MODE_BLOCK, agent_base, first_run_block,
-    is_soul_empty_or_template, soul_fill_in_block, soul_needs_how_i_work,
+    AGENT_TOOLS, DEFAULT_SOUL_TEMPLATE, NAME_UPDATE_HEAD, PROJECT_UPDATE_HEAD, PromptFacts,
+    SECTION_BASE, SECTION_MEMORY_FILE, SECTION_PROJECT, SECTION_SERVICES, SECTION_SHARED_MEMORY,
+    SECTION_SKILLS, SECTION_SOUL, SERVICES_UPDATE_HEAD, TASK_MODE_BLOCK, agent_base,
+    first_run_block, identity, is_soul_empty_or_template, soul_fill_in_block,
+    soul_needs_how_i_work,
 };
 
 /// 一次装配所需的**全部事实**（`docs/agent.md` §5）。
@@ -27,6 +28,8 @@ pub use prompt::{
 /// 身份里的模型、能力面、记忆作用域不进来：它们决定的是请求的 model、tool definitions 和召回
 /// 范围，都在 I/O 阶段用掉了，装配用不到。
 pub struct ContextInput {
+    /// 这个 bot 的名字（`AgentConfig::display_name`）。
+    pub bot_name: String,
     /// 项目规范文件（`AGENTS.md` 等，已从冻结快照指向的 payload 读回），外层在前。
     /// 空 = 没有。
     pub project_files: Vec<ProjectFile>,
@@ -59,6 +62,7 @@ pub struct ContextInput {
 /// 用 `"\n\n"` 连起来就是完整的系统提示。
 pub fn system_sections(input: &ContextInput) -> Vec<(String, String)> {
     prompt::sections(
+        &input.bot_name,
         &input.workspace,
         input.background_task,
         input.look_around,
@@ -99,6 +103,16 @@ pub fn services_section(services: &[ToolNamespace]) -> Option<String> {
 /// 会话里服务清单变了之后补在输入后面的那一块。
 pub fn services_update_block(services: &[ToolNamespace]) -> String {
     prompt::services_update_block(services)
+}
+
+/// 已展示的 `base` 里写的是不是这个名字；不是就补 [`name_update_block`]。
+pub fn base_names(base: &str, bot_name: &str) -> bool {
+    prompt::base_names(base, bot_name)
+}
+
+/// 改名之后补在输入后面的那一块。
+pub fn name_update_block(bot_name: &str) -> String {
+    prompt::name_update_block(bot_name)
 }
 
 /// 从已渲染的 `soul` / `shared_memory` / `memory_file` 系统段里取出文件正文（去掉第一行标题）。

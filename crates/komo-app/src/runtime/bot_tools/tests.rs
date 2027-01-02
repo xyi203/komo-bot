@@ -444,14 +444,8 @@ async fn bots_read_each_others_library_but_only_update_their_own() {
     let (bot, session) = another_bot(&talk.gw).await;
     talk.session = session;
     let theirs = talk.call("memory", json!({ "action": "library" })).await;
-    let from = talk
-        .gw
-        .state()
-        .snapshot()
-        .agent
-        .default_profile()
-        .name
-        .clone();
+    let agents = talk.gw.state().snapshot().agent.clone();
+    let from = agents.display_name(agents.default_profile());
     assert!(
         theirs.contains("七月周报") && theirs.contains(&format!("来自 {from}")),
         "{theirs}"

@@ -7,6 +7,7 @@ use super::*;
 /// 整段系统提示：各段用 `"\n\n"` 连起来。
 fn build(workspace: &Path, project_files: &[ProjectFile], skills_dirs: &[String]) -> String {
     sections(
+        "Scout",
         workspace,
         false,
         false,
@@ -84,6 +85,7 @@ fn the_lean_base_stays_under_650_tokens() {
 
 fn base_with(background_task: bool, look_around: bool, facts: PromptFacts) -> String {
     lean_base(
+        "Scout",
         Path::new("/tmp/w"),
         Path::new("/tmp/bot"),
         &[],
@@ -215,7 +217,7 @@ fn the_main_prompt_puts_project_files_after_the_base() {
     ];
 
     let prompt = build(Path::new("/code/repo"), &files, &[]);
-    let own = prompt.find("你是 komo").unwrap();
+    let own = prompt.find("你是 Scout").unwrap();
     let outer = prompt
         .find("<project_instructions path=\"/code/AGENTS.md\">\n外层规范\n</project_instructions>")
         .expect("外层那一份原样在提示里");

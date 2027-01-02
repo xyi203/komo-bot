@@ -257,7 +257,7 @@ async fn a_cron_result_pushes_a_dead_subscription_is_dropped_and_the_operators_o
         let hit = hits.iter().find(|h| h.path == "/ok").unwrap();
         assert_vapid(&gw, hit, &origin).await;
         let payload: serde_json::Value = serde_json::from_slice(&alive.decrypt(&hit.body)).unwrap();
-        assert_eq!(payload["title"], "Komo 的定时任务");
+        assert_eq!(payload["title"], "Komo Bot 的定时任务");
         assert!(payload["body"].as_str().unwrap().contains("整理好了"));
     }
 

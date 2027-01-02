@@ -449,7 +449,22 @@ pub enum ResolveBotError {
     AmbiguousPrefix { query: String, ids: Vec<String> },
 }
 
+/// 默认 bot 没起过名字时叫这个（网页的 `bot-name.ts` 同一套规则）。
+pub const DEFAULT_BOT_NAME: &str = "Komo Bot";
+
 impl AgentConfig {
+    /// 给人看、也给 bot 自己认的名字：默认 bot 还是占位名（`assistant`、`komo`）时是 [`DEFAULT_BOT_NAME`]。
+    pub fn display_name<'a>(&self, profile: &'a AgentProfile) -> &'a str {
+        let unnamed = ["assistant", "komo"]
+            .iter()
+            .any(|name| profile.name.trim().eq_ignore_ascii_case(name));
+        if unnamed && profile.id == self.default_bot {
+            DEFAULT_BOT_NAME
+        } else {
+            &profile.name
+        }
+    }
+
     pub fn get(&self, id: &str) -> Option<&AgentProfile> {
         self.agents.get(id)
     }
@@ -469,7 +484,7 @@ impl AgentConfig {
         let by_name: Vec<&AgentProfile> = self
             .agents
             .values()
-            .filter(|profile| profile.name == query)
+            .filter(|profile| profile.name == query || self.display_name(profile) == query)
             .collect();
         match by_name.len() {
             1 => return Ok(by_name[0]),
@@ -636,6 +651,36 @@ mod tests {
         };
         assert_eq!(config.default_profile().id, "assistant");
         assert!(config.get("coder").is_none());
+    }
+
+    /// 只有默认 bot 的占位名换成 Komo Bot；按原名和显示的名字都找得到它。
+    #[test]
+    fn only_an_unnamed_default_bot_is_shown_as_komo_bot() {
+        let config = |default: &str| AgentConfig {
+            default_bot: "1".into(),
+            agents: [("1", default), ("2", "assistant")]
+                .map(|(id, name)| {
+                    (
+                        id.to_owned(),
+                        AgentProfile {
+                            name: name.into(),
+                            ..AgentProfile::new(id)
+                        },
+                    )
+                })
+                .into(),
+        };
+        for placeholder in ["assistant", "Komo"] {
+            let config = config(placeholder);
+            assert_eq!(
+                config.display_name(config.default_profile()),
+                DEFAULT_BOT_NAME
+            );
+            assert_eq!(config.display_name(&config.agents["2"]), "assistant");
+            assert_eq!(config.resolve_ref(DEFAULT_BOT_NAME).unwrap().id, "1");
+        }
+        let named = config("小管家");
+        assert_eq!(named.display_name(named.default_profile()), "小管家");
     }
 
     #[test]

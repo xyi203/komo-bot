@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use komo_kernel::types::agent::{
-    AgentProfile, DEFAULT_BOT_MESSAGES_PER_DAY, LookAroundConfig, MemoryMode, PeerConfig,
-    SandboxMode,
+    AgentConfig, AgentProfile, DEFAULT_BOT_MESSAGES_PER_DAY, LookAroundConfig, MemoryMode,
+    PeerConfig, SandboxMode,
 };
 use komo_kernel::types::ids::uuid_v7_at;
 use komo_kernel::types::model::Effort;
@@ -142,6 +142,26 @@ pub fn check_bot_name(raw: &str) -> Result<String, EditError> {
         return Err(EditError::Invalid("bot 名字里不能有换行或控制字符".into()));
     }
     Ok(trimmed.to_owned())
+}
+
+/// 别的 bot 已经叫这个名字（不分大小写）就拒绝：点名、发消息都靠名字认。`except` 是正在改名的那个。
+pub fn check_name_free(
+    agents: &AgentConfig,
+    name: &str,
+    except: Option<&str>,
+) -> Result<(), EditError> {
+    let wanted = name.trim().to_lowercase();
+    let taken = agents.agents.values().any(|bot| {
+        let same = |used: &str| used.trim().to_lowercase() == wanted;
+        Some(bot.id.as_str()) != except && (same(&bot.name) || same(agents.display_name(bot)))
+    });
+    if taken {
+        let name = name.trim();
+        return Err(EditError::InUse(format!(
+            "已经有叫「{name}」的 bot，换个名字"
+        )));
+    }
+    Ok(())
 }
 
 /// 由显示名字生成 `{data}/bots/<slug>/` 下的唯一英文目录名；重名加 `-2`、`-3` 后缀。

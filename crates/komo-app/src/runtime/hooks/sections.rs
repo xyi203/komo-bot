@@ -5,7 +5,7 @@
 //! 命中）。段的文字全部来自 `crate::agent::context::system_sections`；key 与次序：
 //!
 //! `instructions`（Profile 的身份指令）→ `base`（lean 环境描述，`docs/lean.md` §4.2）→
-//! `services`（脚本能调的外部服务，每个一行；中途变了由 `services_sync` 补提示，段本身不换）→
+//! `services`（脚本能调的外部服务，每个一行；中途变了由 `services_sync` 补提示，bot 改名由 `name_sync` 补，段本身不换）→
 //! `soul`（`{bot_dir}/SOUL.md` 的正文，只有主会话带，worker 没有）→
 //! `project`（`AGENTS.md` 等）→ `shared_memory`（共享记忆「关于用户」，所有 bot 共用）→
 //! `memory_file`（`{bot_dir}/MEMORY.md` 的正文，`docs/lean.md` §7.9）。
@@ -26,7 +26,7 @@
 
 use crate::agent::context::{
     AGENT_TOOLS, ContextInput, PromptFacts, SECTION_BASE, SECTION_MEMORY_FILE, SECTION_PROJECT,
-    SECTION_SERVICES, SECTION_SHARED_MEMORY, SECTION_SKILLS, SECTION_SOUL, agent_base,
+    SECTION_SERVICES, SECTION_SHARED_MEMORY, SECTION_SKILLS, SECTION_SOUL, agent_base, identity,
     system_sections,
 };
 
@@ -67,8 +67,8 @@ pub(super) fn build(
             ""
         };
         format!(
-            "你是 komo，跑在用户自己机器上的常驻助手。工作目录 {}。\n{LIMITED}{scope}{role}",
-            resolved.workspace.display()
+            "{}\n{LIMITED}{scope}{role}",
+            identity(&bot_name(state, resolved), &resolved.workspace)
         )
     });
     if shown.is_empty() {
@@ -96,6 +96,7 @@ pub(super) fn build(
             // 已经展示过的那份钉住，和别的段一样。
             if !text.contains(AGENT_TOOLS) {
                 *text = agent_base(
+                    &bot_name(state, resolved),
                     &resolved.workspace,
                     state.bot_files(&resolved.agent_id).dir(),
                     &skills_dirs(state, resolved),
@@ -115,6 +116,12 @@ pub(super) fn build(
         .into_iter()
         .map(|(key, text)| PromptSection::new(key, text))
         .collect()
+}
+
+/// 这个 bot 此刻的名字。
+pub(super) fn bot_name(state: &App, resolved: &Resolved) -> String {
+    let agents = &state.config.current().agent;
+    agents.display_name(&resolved.profile).to_owned()
 }
 
 fn skills_dirs(state: &App, resolved: &Resolved) -> Vec<String> {
@@ -143,6 +150,7 @@ fn fresh(
         Vec::new()
     };
     let input = ContextInput {
+        bot_name: bot_name(state, resolved),
         project_files,
         workspace: resolved.workspace.clone(),
         skills_dirs: skills_dirs(state, resolved),

@@ -573,7 +573,7 @@ pub(crate) async fn ask(
                     ),
                 )
             })?;
-            items::notify_question(items, &item, &note);
+            items::notify_question(items, &item, &note).await;
             Ok(ItemNoteReply {
                 text: format!(
                     "已问用户 #{}（{id}）。答复会唤醒你，这一轮可以结束。",
